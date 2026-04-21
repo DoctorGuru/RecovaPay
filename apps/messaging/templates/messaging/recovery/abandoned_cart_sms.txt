@@ -1,0 +1,2 @@
+You left items in your cart.
+Complete purchase: {{ entity.checkout_url }}

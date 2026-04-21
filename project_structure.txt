@@ -1,0 +1,129 @@
+Project Structure
+=================
+|-- apps
+|   |-- accounts
+|   |   |-- __init__.py
+|   |   |-- admin.py
+|   |   |-- apps.py
+|   |   |-- models.py
+|   |   |-- services.py
+|   |   \\-- tests.py
+|   |-- analytics
+|   |   |-- __init__.py
+|   |   |-- admin.py
+|   |   |-- apps.py
+|   |   |-- models.py
+|   |   |-- selectors.py
+|   |   |-- services.py
+|   |   |-- tasks.py
+|   |   \\-- tests.py
+|   |-- billing
+|   |   |-- __init__.py
+|   |   |-- admin.py
+|   |   |-- apps.py
+|   |   |-- models.py
+|   |   |-- selectors.py
+|   |   |-- services.py
+|   |   |-- tasks.py
+|   |   |-- tests.py
+|   |   |-- urls.py
+|   |   \\-- views.py
+|   |-- merchants
+|   |   |-- __init__.py
+|   |   |-- admin.py
+|   |   |-- apps.py
+|   |   |-- models.py
+|   |   |-- services.py
+|   |   |-- signals.py
+|   |   |-- tests.py
+|   |   \\-- views.py
+|   |-- messaging
+|   |   |-- providers
+|   |   |   |-- base.py
+|   |   |   |-- email.py
+|   |   |   |-- sms.py
+|   |   |   \\-- whatsapp.py
+|   |   |-- templates
+|   |   |   \\-- recovery
+|   |   |       |-- abandoned_cart_email.txt
+|   |   |       |-- abandoned_cart_sms.txt
+|   |   |       |-- abandoned_cart_whatsapp.txt
+|   |   |       |-- failed_payment_email.txt
+|   |   |       |-- failed_payment_sms.txt
+|   |   |       \\-- failed_payment_whatsapp.txt
+|   |   |-- __init__.py
+|   |   |-- admin.py
+|   |   |-- apps.py
+|   |   |-- builders.py
+|   |   |-- models.py
+|   |   |-- services.py
+|   |   |-- tasks.py
+|   |   \\-- tests.py
+|   |-- orders
+|   |   |-- services
+|   |   |   \\-- abandonment.py
+|   |   |-- __init__.py
+|   |   |-- admin.py
+|   |   |-- apps.py
+|   |   |-- constants.py
+|   |   |-- models.py
+|   |   |-- services.py
+|   |   \\-- tests.py
+|   |-- recovery
+|   |   |-- __init__.py
+|   |   |-- admin.py
+|   |   |-- apps.py
+|   |   |-- flows.py
+|   |   |-- guards.py
+|   |   |-- models.py
+|   |   |-- rules.py
+|   |   |-- tasks.py
+|   |   \\-- tests.py
+|   |-- shopify_integration
+|   |   |-- services
+|   |   |   |-- billing.py
+|   |   |   |-- oauth.py
+|   |   |   |-- uninstall.py
+|   |   |   \\-- webhooks.py
+|   |   |-- webhooks
+|   |   |   |-- __init__.py
+|   |   |   |-- checkouts.py
+|   |   |   |-- orders.py
+|   |   |   |-- payments.py
+|   |   |   \\-- utils.py
+|   |   |-- __init__.py
+|   |   |-- admin.py
+|   |   |-- apps.py
+|   |   |-- clients.py
+|   |   |-- models.py
+|   |   |-- tests.py
+|   |   |-- urls.py
+|   |   |-- validators.py
+|   |   |-- views.py
+|   |   |-- views_oauth.py
+|   |   \\-- views_webhooks.py
+|   \\-- __init__.py
+|-- config
+|   |-- settings
+|   |   |-- __init__.py
+|   |   |-- base.py
+|   |   |-- dev.py
+|   |   \\-- prod.py
+|   |-- __init__.py
+|   |-- asgi.py
+|   |-- celery.py
+|   |-- db.sqlite3
+|   |-- urls.py
+|   \\-- wsgi.py
+|-- shared
+|   |-- __init__.py
+|   |-- enums.py
+|   |-- exceptions.py
+|   \\-- utils.py
+|-- static
+|-- templates
+|-- tests
+|-- generate_structure.ps1
+|-- manage.py
+|-- project_structure.txt
+\\-- pyproject.toml

@@ -1,0 +1,8 @@
+Hi there 👋
+
+You left something in your cart.
+
+Complete your purchase here:
+{{ entity.checkout_url }}
+
+Need help? Just reply to this message.
