@@ -1,135 +1,87 @@
 from django.db import models
 
 
-class RecoveryEvent(models.Model):
+class RecoveryMetric(models.Model):
     """
-    Immutable source of truth for ALL recovery attempts.
+    Event-based analytics table.
 
-    Critical for:
-    - Attribution (what recovered the order)
-    - Billing (what to charge)
-    - Analytics (performance tracking)
-
-    IMPORTANT:
-    entity_id MUST match Shopify identifiers:
-    - checkout_token (for abandoned carts)
-    - order_id or checkout_token (for failed payments)
+    Each row = one event in recovery lifecycle.
     """
 
-    merchant = models.ForeignKey(
-        "merchants.Merchant",
-        on_delete=models.CASCADE,
-        related_name="recovery_events",
+    # Core identifiers
+    merchant_id = models.IntegerField(db_index=True)
+    recovery_id = models.IntegerField(db_index=True)
+
+    # Event classification
+    event_type = models.CharField(
+        max_length=50,
+        db_index=True,
+        help_text="e.g. recovery.created, recovery.attempted, recovery.succeeded",
     )
 
-    entity_type = models.CharField(
-        max_length=30,
-        choices=(
-            ("abandoned_cart", "Abandoned Cart"),
-            ("failed_payment", "Failed Payment"),
-        ),
-    )
-
-    # 🔥 CRITICAL: This must store Shopify ID (NOT DB ID)
-    entity_id = models.CharField(max_length=100)
-
+    # Optional dimensions
     channel = models.CharField(
         max_length=20,
-        choices=(
-            ("sms", "SMS"),
-            ("whatsapp", "WhatsApp"),
-            ("email", "Email"),
-        ),
+        null=True,
+        blank=True,
+        help_text="whatsapp, email",
     )
 
-    # Messaging economics
-    message_cost = models.DecimalField(
-        max_digits=8,
-        decimal_places=4,
-        default=0,
+    failure_reason = models.CharField(
+        max_length=50,
+        null=True,
+        blank=True,
     )
 
-    attempted = models.BooleanField(default=True)
-    delivered = models.BooleanField(default=False)
-
-    # Attribution
-    recovered = models.BooleanField(default=False)
-
-    recovered_amount = models.DecimalField(
+    # Monetary value
+    amount = models.DecimalField(
         max_digits=12,
         decimal_places=2,
         null=True,
         blank=True,
     )
 
-    occurred_at = models.DateTimeField()
-    recovered_at = models.DateTimeField(null=True, blank=True)
+    # Metadata (future-proofing)
+    metadata = models.JSONField(null=True, blank=True)
 
-    created_at = models.DateTimeField(auto_now_add=True)
+    # Timestamp
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
 
     class Meta:
         indexes = [
-            # Dashboard queries
-            models.Index(fields=["merchant", "occurred_at"]),
-            models.Index(fields=["merchant", "channel"]),
-            models.Index(fields=["merchant", "entity_type", "entity_id", "occurred_at"]),
-
-            # 🔥 CRITICAL for attribution lookup speed
-            models.Index(fields=["entity_type", "entity_id"]),
-
-            # Recovery queries
-            models.Index(fields=["merchant", "recovered"]),
-
-            # 🔥 HIGH VALUE: speeds up mark_entity_recovered
-            models.Index(fields=["entity_id", "delivered", "recovered"]),
-            
+            models.Index(fields=["merchant_id", "event_type"]),
+            models.Index(fields=["merchant_id", "created_at"]),
         ]
 
     def __str__(self):
-        return f"{self.merchant_id} | {self.entity_type} | {self.channel}"
+        return f"{self.event_type} | merchant={self.merchant_id} | recovery={self.recovery_id}"
     
-class RecoveryAnalyticsDaily(models.Model):
+
+
+class RecoveryOutcome(models.Model):
     """
-    Pre-aggregated daily analytics for dashboards.
+    Ground truth for success attribution
     """
 
-    merchant = models.ForeignKey(
-        "merchants.Merchant",
+    merchant_id = models.UUIDField(db_index=True)
+
+    recovery = models.OneToOneField(
+        "recovery.Recovery",
         on_delete=models.CASCADE,
-        related_name="daily_recovery_stats",
+        related_name="outcome",
     )
 
-    date = models.DateField()
+    message_id = models.UUIDField(null=True)
 
-    # Core metrics
-    recovered_orders = models.PositiveIntegerField(default=0)
-    recovered_revenue = models.DecimalField(
-        max_digits=12,
-        decimal_places=2,
-        default=0,
-    )
+    channel = models.CharField(max_length=50)
+    template = models.CharField(max_length=100)
 
-    # Volume
-    sms_sent = models.PositiveIntegerField(default=0)
-    whatsapp_sent = models.PositiveIntegerField(default=0)
-    email_sent = models.PositiveIntegerField(default=0)
+    amount = models.DecimalField(max_digits=10, decimal_places=2)
 
-    # Costs
-    sms_cost = models.DecimalField(max_digits=10, decimal_places=4, default=0)
-    whatsapp_cost = models.DecimalField(max_digits=10, decimal_places=4, default=0)
-    email_cost = models.DecimalField(max_digits=10, decimal_places=4, default=0)
-
-    # Revenue attribution
-    sms_revenue = models.DecimalField(max_digits=12, decimal_places=2, default=0)
-    whatsapp_revenue = models.DecimalField(max_digits=12, decimal_places=2, default=0)
-    email_revenue = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    created_at = models.DateTimeField()
 
     class Meta:
-        unique_together = ("merchant", "date")
         indexes = [
-            models.Index(fields=["merchant", "date"]),
+            models.Index(fields=["merchant_id", "channel"]),
+            models.Index(fields=["merchant_id", "template"]),
         ]
-
-    def __str__(self):
-        return f"{self.merchant_id} | {self.date}"
-

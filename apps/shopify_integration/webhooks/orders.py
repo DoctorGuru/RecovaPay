@@ -1,107 +1,74 @@
-from decimal import Decimal
-from django.db import transaction
+from typing import Optional
 
-from apps.shopify_integration.webhooks.utils import create_event_or_skip
-from apps.analytics.services import mark_entity_recovered
-from apps.recovery.tasks import cancel_recovery_task
-
-from apps.merchants.models import Merchant
-from apps.orders.models import Order, AbandonedCheckout
+from apps.recovery.models import Recovery, RecoveryStatus
+from apps.recovery.services import mark_recovered
 
 
-def _safe_decimal(value):
-    try:
-        return Decimal(value)
-    except Exception:
-        return Decimal("0.00")
+ACTIVE_STATUSES = ["pending", "active"]
 
 
-def order_paid(payload, shop, webhook_id):
-    event, created = create_event_or_skip(
-        webhook_id=webhook_id,
-        topic="orders/paid",
-        shop=shop,
-        payload=payload,
+def _find_recovery(store, order_id: Optional[str]) -> Optional[Recovery]:
+    if not order_id:
+        return None
+
+    return (
+        Recovery.objects
+        .filter(
+            merchant_id=store.merchant_id,
+            order_id=order_id,
+            status__in=ACTIVE_STATUSES,
+        )
+        .order_by("-created_at")
+        .first()
     )
 
-    if not created:
+
+def handle_order_paid(*, store, data: dict) -> None:
+    """
+    Reconcile when Shopify confirms an order is paid.
+    This is the SOURCE OF TRUTH even if payment webhook was missed.
+    """
+
+    order_id = str(data.get("id"))
+    amount = data.get("total_price") or data.get("current_total_price")
+
+    recovery = _find_recovery(store, order_id)
+    if not recovery:
         return
 
-    try:
-        with transaction.atomic():
+    # Idempotency guard
+    if recovery.status == RecoveryStatus.RECOVERED:
+        return
 
-            # -------------------------------------------------
-            # 1️⃣ Merchant
-            # -------------------------------------------------
-            merchant = Merchant.objects.filter(
-                shop_domain=shop,
-                is_active=True
-            ).first()
+    mark_recovered(
+        recovery=recovery,
+        amount=amount,
+    )
 
-            if not merchant:
-                event.mark_failed("Merchant not found")
-                return
 
-            # -------------------------------------------------
-            # 2️⃣ Normalize monetary value
-            # -------------------------------------------------
-            total_amount = _safe_decimal(payload.get("total_price"))
+def handle_order_cancelled(*, store, data: dict) -> None:
+    """
+    If order is cancelled, stop recovery attempts.
+    """
 
-            # -------------------------------------------------
-            # 3️⃣ Create / update Order (FIXED)
-            # -------------------------------------------------
-            order, _ = Order.objects.update_or_create(
-                shopify_order_id=payload["id"],
-                defaults={
-                    "merchant": merchant,
-                    "customer_email": payload.get("email"),
-                    "customer_phone": payload.get("phone"),
-                    "payment_status": "PAID",
-                    "total_amount": total_amount,  # ✅ CRITICAL FIX
-                },
-            )
+    order_id = str(data.get("id"))
 
-            # -------------------------------------------------
-            # 4️⃣ Resolve checkout (CRITICAL FIX)
-            # -------------------------------------------------
-            checkout_token = payload.get("checkout_token")
+    recovery = _find_recovery(store, order_id)
+    if not recovery:
+        return
 
-            if not checkout_token:
-                event.mark_processed()
-                return
+    if recovery.status in [RecoveryStatus.RECOVERED, RecoveryStatus.FAILED]:
+        return
 
-            checkout = AbandonedCheckout.objects.filter(
-                shopify_checkout_id=checkout_token
-            ).first()
+    recovery.status = RecoveryStatus.FAILED
+    recovery.save(update_fields=["status"])
 
-            if not checkout:
-                # No matching abandoned checkout → not a recovery
-                event.mark_processed()
-                return
 
-            # -------------------------------------------------
-            # 5️⃣ Mark recovery (CORRECT ENTITY)
-            # -------------------------------------------------
-            mark_entity_recovered(
-                entity_id=str(checkout.id),  # 🔥 FORCE STRING MATCH
-                merchant=merchant,
-                amount=total_amount,
-                entity_type="abandoned_cart",
-            )
+def handle_order_refunded(*, store, data: dict) -> None:
+    """
+    Optional: if refunded after recovery, you may want to track reversal.
+    For now: no-op or mark for analytics extension.
+    """
 
-            # -------------------------------------------------
-            # 6️⃣ Cancel future recovery attempts
-            # -------------------------------------------------
-            cancel_recovery_task.delay(
-                entity_id=str(checkout.id),  # ✅ MUST match recovery system
-                merchant_id=merchant.id,
-            )
-
-            # -------------------------------------------------
-            # DONE
-            # -------------------------------------------------
-            event.mark_processed()
-
-    except Exception as e:
-        event.mark_failed(str(e))
-        raise
+    # Intentionally minimal—extend later for revenue reversal tracking
+    return

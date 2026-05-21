@@ -29,14 +29,17 @@ INSTALLED_APPS = [
     'rest_framework',
 
     'apps.accounts',
+    'apps.payments',
     'apps.analytics',
     'apps.billing',
     'apps.merchants',
     'apps.messaging',
-    'apps.orders',
     'apps.recovery',
     'apps.shopify_integration',
     'apps.core',
+    'apps.api',
+    'apps.ingestion'
+
     
     
 ]
@@ -141,3 +144,5 @@ SHOPIFY_APP_URL = "SHOPIFY_APP_URL"
 SHOPIFY_TEST_MODE = True 
 
 AUTH_USER_MODEL = 'accounts.User'
+
+MESSAGING_MODE = "mock" 

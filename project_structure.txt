@@ -1,5 +1,13 @@
 Project Structure
 =================
+|-- .pytest_cache
+|   |-- v
+|   |   \\-- cache
+|   |       |-- lastfailed
+|   |       \\-- nodeids
+|   |-- .gitignore
+|   |-- CACHEDIR.TAG
+|   \\-- README.md
 |-- apps
 |   |-- accounts
 |   |   |-- __init__.py
@@ -9,15 +17,54 @@ Project Structure
 |   |   |-- services.py
 |   |   \\-- tests.py
 |   |-- analytics
+|   |   |-- api
+|   |   |   |-- __init__.py
+|   |   |   |-- auth.py
+|   |   |   |-- urls.py
+|   |   |   \\-- views.py
+|   |   |-- __init__.py
+|   |   |-- admin.py
+|   |   |-- apps.py
+|   |   |-- handlers.py
+|   |   |-- ingestion.py
+|   |   |-- models.py
+|   |   |-- selectors.py
+|   |   |-- selectors_performance.py
+|   |   |-- services.py
+|   |   |-- services_outcomes.py
+|   |   |-- tasks.py
+|   |   \\-- tests.py
+|   |-- api
 |   |   |-- __init__.py
 |   |   |-- admin.py
 |   |   |-- apps.py
 |   |   |-- models.py
-|   |   |-- selectors.py
-|   |   |-- services.py
-|   |   |-- tasks.py
-|   |   \\-- tests.py
+|   |   |-- tests.py
+|   |   \\-- views.py
 |   |-- billing
+|   |   |-- dunning
+|   |   |   |-- selectors.py
+|   |   |   |-- services.py
+|   |   |   \\-- tasks.py
+|   |   |-- invoices
+|   |   |   |-- __init__.py
+|   |   |   |-- selectors.py
+|   |   |   \\-- services.py
+|   |   |-- portal
+|   |   |   |-- selectors.py
+|   |   |   |-- services.py
+|   |   |   |-- urls.py
+|   |   |   \\-- views.py
+|   |   |-- providers
+|   |   |   |-- __init__.py
+|   |   |   |-- base.py
+|   |   |   \\-- paystack.py
+|   |   |-- subscriptions
+|   |   |   |-- selectors.py
+|   |   |   \\-- services.py
+|   |   |-- usage
+|   |   |   |-- selectors.py
+|   |   |   \\-- services.py
 |   |   |-- __init__.py
 |   |   |-- admin.py
 |   |   |-- apps.py
@@ -26,6 +73,31 @@ Project Structure
 |   |   |-- services.py
 |   |   |-- tasks.py
 |   |   |-- tests.py
+|   |   |-- urls.py
+|   |   |-- views.py
+|   |   \\-- webhooks.py
+|   |-- core
+|   |   \\-- management
+|   |       |-- commands
+|   |       |   |-- __init__.py
+|   |       |   \\-- test_full_flow.py
+|   |       \\-- __init__.py
+|   |-- ingestion
+|   |   |-- adapters
+|   |   |   |-- __init__.py
+|   |   |   |-- base.py
+|   |   |   |-- flutterwave.py
+|   |   |   |-- paystack.py
+|   |   |   |-- shopify.py
+|   |   |   |-- stripe.py
+|   |   |   \\-- woocommerce.py
+|   |   |-- __init__.py
+|   |   |-- admin.py
+|   |   |-- apps.py
+|   |   |-- models.py
+|   |   |-- services.py
+|   |   |-- tests.py
+|   |   |-- types.py
 |   |   |-- urls.py
 |   |   \\-- views.py
 |   |-- merchants
@@ -39,44 +111,58 @@ Project Structure
 |   |   \\-- views.py
 |   |-- messaging
 |   |   |-- providers
+|   |   |   |-- __init__.py
 |   |   |   |-- base.py
 |   |   |   |-- email.py
-|   |   |   |-- sms.py
+|   |   |   |-- mock.py
 |   |   |   \\-- whatsapp.py
+|   |   |-- template_engine
+|   |   |   |-- loader.py
+|   |   |   \\-- renderer.py
 |   |   |-- templates
 |   |   |   \\-- recovery
-|   |   |       |-- abandoned_cart_email.txt
-|   |   |       |-- abandoned_cart_sms.txt
-|   |   |       |-- abandoned_cart_whatsapp.txt
-|   |   |       |-- failed_payment_email.txt
-|   |   |       |-- failed_payment_sms.txt
-|   |   |       \\-- failed_payment_whatsapp.txt
+|   |   |       \\-- types
+|   |   |           |-- abandoned_checkout
+|   |   |           |-- failed_payment
+|   |   |           \\-- subscription_retry
 |   |   |-- __init__.py
 |   |   |-- admin.py
 |   |   |-- apps.py
-|   |   |-- builders.py
+|   |   |-- dispatcher.py
 |   |   |-- models.py
 |   |   |-- services.py
 |   |   |-- tasks.py
 |   |   \\-- tests.py
-|   |-- orders
-|   |   |-- services
-|   |   |   \\-- abandonment.py
+|   |-- payments
 |   |   |-- __init__.py
 |   |   |-- admin.py
 |   |   |-- apps.py
-|   |   |-- constants.py
 |   |   |-- models.py
 |   |   |-- services.py
-|   |   \\-- tests.py
+|   |   |-- tests.py
+|   |   \\-- views.py
 |   |-- recovery
+|   |   |-- links
+|   |   |   |-- __init__.py
+|   |   |   |-- models.py
+|   |   |   |-- services.py
+|   |   |   |-- signer.py
+|   |   |   |-- urls.py
+|   |   |   \\-- views.py
+|   |   |-- strategies
+|   |   |   |-- __init__.py
+|   |   |   \\-- failed_payment.py
+|   |   |-- tests
+|   |   |   \\-- test_rule.py
 |   |   |-- __init__.py
 |   |   |-- admin.py
 |   |   |-- apps.py
-|   |   |-- flows.py
-|   |   |-- guards.py
+|   |   |-- bandit.py
+|   |   |-- handlers.py
+|   |   |-- intelligence.py
 |   |   |-- models.py
-|   |   |-- rules.py
+|   |   |-- selectors.py
+|   |   |-- services.py
 |   |   |-- tasks.py
 |   |   \\-- tests.py
 |   |-- shopify_integration
@@ -87,7 +173,6 @@ Project Structure
 |   |   |   \\-- webhooks.py
 |   |   |-- webhooks
 |   |   |   |-- __init__.py
-|   |   |   |-- checkouts.py
 |   |   |   |-- orders.py
 |   |   |   |-- payments.py
 |   |   |   \\-- utils.py
@@ -116,14 +201,24 @@ Project Structure
 |   |-- urls.py
 |   \\-- wsgi.py
 |-- shared
+|   |-- events
+|   |   |-- __init__.py
+|   |   |-- base.py
+|   |   |-- payment_failed_v1.py
+|   |   |-- publisher.py
+|   |   |-- recovery_attempted_v1.py
+|   |   \\-- recovery_succeeded_v1.py
 |   |-- __init__.py
-|   |-- enums.py
-|   |-- exceptions.py
+|   |-- event_bus.py
+|   |-- event_registry.py
+|   |-- tasks.py
 |   \\-- utils.py
 |-- static
 |-- templates
 |-- tests
+|-- .gitignore
 |-- generate_structure.ps1
 |-- manage.py
 |-- project_structure.txt
-\\-- pyproject.toml
+|-- pyproject.toml
+\\-- pytest.ini

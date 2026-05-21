@@ -2,19 +2,19 @@ import base64
 import hashlib
 import hmac
 
-from django.conf import settings
 from django.core.exceptions import PermissionDenied
 
 
-def verify_shopify_webhook_hmac(*, raw_body: bytes, hmac_header: str) -> None:
+def verify_shopify_webhook_hmac(
+    *,
+    raw_body: bytes,
+    hmac_header: str,
+    secret: str,
+) -> None:
     """
     Verifies Shopify webhook signature using HMAC-SHA256.
 
-    Shopify sends the signature in the header:
-    X-Shopify-Hmac-Sha256
-
-    The signature is:
-        base64(HMAC_SHA256(raw_body, SHOPIFY_WEBHOOK_SECRET))
+    Uses per-store secret (multi-tenant safe).
     """
 
     if not hmac_header:
@@ -24,7 +24,7 @@ def verify_shopify_webhook_hmac(*, raw_body: bytes, hmac_header: str) -> None:
         raise PermissionDenied("Empty webhook body.")
 
     digest = hmac.new(
-        settings.SHOPIFY_WEBHOOK_SECRET.encode(),
+        secret.encode(),
         raw_body,
         hashlib.sha256,
     ).digest()

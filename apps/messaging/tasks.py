@@ -1,18 +1,21 @@
 from celery import shared_task
-from apps.recovery.models import RecoveryAttemptLog
 
-@shared_task(
-    bind=True,
-    autoretry_for=(Exception,),
-    retry_backoff=60,
-    retry_kwargs={"max_retries": 5},
-)
-def send_recovery_message_task(self, attempt_id):
-    from apps.recovery.flows import execute_recovery_attempt
+from apps.messaging.dispatcher import send_message
+from apps.recovery.models import Recovery
 
+
+@shared_task(bind=True, max_retries=3)
+def send_recovery_message(self, recovery_id, channel, template, context):
     try:
-        attempt = RecoveryAttemptLog.objects.get(id=attempt_id)
-    except RecoveryAttemptLog.DoesNotExist:
-        return
+        recovery = Recovery.objects.get(id=recovery_id)
 
-    execute_recovery_attempt(attempt_id=attempt.id)
+        send_message(
+            merchant_id=recovery.merchant_id,
+            recovery=recovery,
+            channel=channel,
+            template=template,
+            context=context,
+        )
+
+    except Exception as e:
+        raise self.retry(exc=e, countdown=60)

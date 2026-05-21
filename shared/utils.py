@@ -74,3 +74,61 @@ def get_identifier_type(identifier: str) -> str:
     if identifier.isdigit():
         return "phone"
     return "email"
+
+
+
+def get_canonical_entity_id(entity):
+    """
+    Global canonical identity resolver.
+
+    Priority:
+    1. Shopify IDs (external, stable across systems)
+    2. Fallback to internal DB ID
+    """
+
+    if hasattr(entity, "shopify_checkout_id") and entity.shopify_checkout_id:
+        return str(entity.shopify_checkout_id)
+
+    if hasattr(entity, "shopify_order_id") and entity.shopify_order_id:
+        return str(entity.shopify_order_id)
+
+    return str(entity.id)
+
+
+def normalize_entity_id(entity_type, entity_id):
+    """
+    Normalize raw entity_id → canonical ID.
+
+    Handles BOTH:
+    - internal DB IDs (int)
+    - canonical Shopify IDs (string)
+    """
+
+    from apps.orders.models import AbandonedCheckout, Order
+
+    # -------------------------------------------------
+    # 🔥 If already canonical → return immediately
+    # -------------------------------------------------
+    if isinstance(entity_id, str) and not entity_id.isdigit():
+        return entity_id
+
+    # -------------------------------------------------
+    # 🔥 Otherwise treat as DB ID
+    # -------------------------------------------------
+    if entity_type == "abandoned_cart":
+        checkout = AbandonedCheckout.objects.filter(
+            id=entity_id
+        ).only("shopify_checkout_id").first()
+
+        if checkout and checkout.shopify_checkout_id:
+            return str(checkout.shopify_checkout_id)
+
+    if entity_type == "failed_payment":
+        order = Order.objects.filter(
+            id=entity_id
+        ).only("shopify_order_id").first()
+
+        if order and order.shopify_order_id:
+            return str(order.shopify_order_id)
+
+    return str(entity_id)

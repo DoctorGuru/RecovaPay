@@ -1,23 +1,30 @@
-from decimal import Decimal
-from django.template.loader import render_to_string
+from django.core.mail import send_mail
+from django.conf import settings
 
-def send_email(*, recipient: str, context: dict) -> dict:
-    try:
-        template = f"recovery/{context['type']}_email.txt"
+from apps.messaging.providers.base import BaseProvider
 
-        body = render_to_string(template, context)
 
-        return {
-            "delivered": True,
-            "cost": Decimal("0.001"),
-            "external_id": None,
-            "error": None,
-        }
+class EmailProvider(BaseProvider):
 
-    except Exception as e:
-        return {
-            "delivered": False,
-            "cost": Decimal("0"),
-            "external_id": None,
-            "error": str(e),
-        }
+    def send(self, *, to, content: str, metadata: dict) -> dict:
+        try:
+            send_mail(
+                subject=metadata.get("subject", "Payment Issue"),
+                message=content,
+                from_email=settings.DEFAULT_FROM_EMAIL,
+                recipient_list=[to],
+                fail_silently=False,
+            )
+
+            return {
+                "success": True,
+                "provider_message_id": None,
+                "error": None,
+            }
+
+        except Exception as e:
+            return {
+                "success": False,
+                "provider_message_id": None,
+                "error": str(e),
+            }

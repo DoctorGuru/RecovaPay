@@ -1,75 +1,133 @@
 import json
 
-from django.http import HttpResponse, HttpResponseBadRequest
+from django.http import HttpResponse
 from django.views.decorators.csrf import csrf_exempt
-from django.views.decorators.http import require_POST
 from django.core.exceptions import PermissionDenied
 
+from apps.shopify_integration.models import ShopifyStore
 from apps.shopify_integration.validators import verify_shopify_webhook_hmac
-from apps.shopify_integration.services.uninstall import handle_shopify_uninstall
 
-# Import webhook handlers
-from apps.shopify_integration.webhooks.orders import order_paid
-from apps.shopify_integration.webhooks.checkouts import checkout_update
-from apps.shopify_integration.webhooks.payments import payment_failed
+from apps.shopify_integration.webhooks.payments import (
+    handle_payment_failed,
+    handle_payment_success,
+)
+
+from apps.shopify_integration.webhooks.orders import (
+    handle_order_paid,
+    handle_order_cancelled,
+    handle_order_refunded,
+)
 
 
-@csrf_exempt
-@require_POST
-def shopify_webhook(request):
+def _get_store_from_request(request):
     """
-    Main Shopify webhook endpoint.
-
-    Handles:
-    - app/uninstalled
-    - orders/paid
-    - checkouts/update
-    - payments/fail
-
-    Must return 200 quickly to prevent Shopify retries.
+    Extract and validate Shopify store from request headers
     """
-
-    hmac_header = request.headers.get("X-Shopify-Hmac-Sha256")
-    topic = request.headers.get("X-Shopify-Topic")
     shop_domain = request.headers.get("X-Shopify-Shop-Domain")
 
-    # --- Basic validation ---
-    if not hmac_header or not topic:
-        return HttpResponseBadRequest("Missing required headers.")
+    if not shop_domain:
+        return None
 
-    # --- Verify webhook authenticity ---
+    try:
+        return ShopifyStore.objects.get(shop_domain=shop_domain)
+    except ShopifyStore.DoesNotExist:
+        return None
+
+
+def _verify_request(request, store):
+    """
+    Verifies Shopify webhook using HMAC
+    """
+    hmac_header = request.headers.get("X-Shopify-Hmac-Sha256")
+
     try:
         verify_shopify_webhook_hmac(
             raw_body=request.body,
             hmac_header=hmac_header,
+            secret=store.webhook_secret,
         )
     except PermissionDenied:
-        return HttpResponseBadRequest("Invalid HMAC.")
+        return False
 
-    # --- Parse payload safely ---
+    return True
+
+
+@csrf_exempt
+def shopify_payment_failed_webhook(request):
+    if request.method != "POST":
+        return HttpResponse(status=405)
+
+    store = _get_store_from_request(request)
+    if not store:
+        return HttpResponse(status=404)
+
+    if not _verify_request(request, store):
+        return HttpResponse(status=401)
+
     try:
-        payload = json.loads(request.body.decode())
+        data = json.loads(request.body)
     except json.JSONDecodeError:
-        return HttpResponseBadRequest("Invalid JSON payload.")
+        return HttpResponse(status=400)
 
-    # --- ROUTING ---
+    handle_payment_failed(store=store, data=data)
+
+    return HttpResponse(status=200)
+
+
+@csrf_exempt
+def shopify_payment_success_webhook(request):
+    if request.method != "POST":
+        return HttpResponse(status=405)
+
+    store = _get_store_from_request(request)
+    if not store:
+        return HttpResponse(status=404)
+
+    if not _verify_request(request, store):
+        return HttpResponse(status=401)
+
     try:
-        if topic == "app/uninstalled":
-            if shop_domain:
-                handle_shopify_uninstall(shop_domain=shop_domain)
+        data = json.loads(request.body)
+    except json.JSONDecodeError:
+        return HttpResponse(status=400)
 
-        elif topic == "orders/paid":
-            order_paid(payload=payload, shop=shop_domain)
+    handle_payment_success(store=store, data=data)
 
-        elif topic == "checkouts/update":
-            checkout_update(payload=payload, shop=shop_domain)
+    return HttpResponse(status=200)
 
-        elif topic == "payments/fail":
-            payment_failed(payload=payload, shop=shop_domain)
 
-    except Exception:
-        
-        # Log this in production
-        return HttpResponse("Webhook processing error", status=200)
+@csrf_exempt
+def shopify_orders_webhook(request):
+    if request.method != "POST":
+        return HttpResponse(status=405)
 
-    return HttpResponse("OK", status=200)
+    store = _get_store_from_request(request)
+    if not store:
+        return HttpResponse(status=404)
+
+    if not _verify_request(request, store):
+        return HttpResponse(status=401)
+
+    topic = request.headers.get("X-Shopify-Topic")
+
+    try:
+        data = json.loads(request.body)
+    except json.JSONDecodeError:
+        return HttpResponse(status=400)
+
+    # Route by topic
+    if topic == "orders/paid":
+        handle_order_paid(store=store, data=data)
+
+    elif topic == "orders/cancelled":
+        handle_order_cancelled(store=store, data=data)
+
+    elif topic == "orders/fulfilled":
+        # Not needed for recovery, safe to ignore
+        pass
+
+    elif topic == "orders/refunded":
+        handle_order_refunded(store=store, data=data)
+
+    # Always return 200 to Shopify once processed
+    return HttpResponse(status=200)

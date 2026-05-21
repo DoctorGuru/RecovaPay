@@ -1,60 +1,63 @@
+import json
+
 from django.http import JsonResponse
-from django.views.decorators.http import require_POST
-from django.shortcuts import get_object_or_404
+from django.views import View
 
 from apps.merchants.models import Merchant
-from apps.billing.models import SubscriptionPlan
-from django.http import HttpResponseRedirect
-from django.views.decorators.csrf import csrf_exempt
-
-from apps.shopify_integration.services.billing import create_recurring_charge
-from apps.shopify_integration.services.billing import activate_recurring_charge
+from apps.billing.services import create_checkout_session
 
 
+class CheckoutAPI(View):
 
-@require_POST
-def select_plan(request):
-    merchant_id = request.POST.get("merchant_id")
-    plan_id = request.POST.get("plan_id")
+    def post(self, request):
+        data = json.loads(request.body)
 
-    merchant = get_object_or_404(Merchant, id=merchant_id)
-    plan = get_object_or_404(SubscriptionPlan, id=plan_id)
+        merchant = Merchant.objects.get(id=data["merchant_id"])
 
-    merchant.subscription_plan = plan
-    merchant.subscription_active = False
-    merchant.save(update_fields=["subscription_plan", "subscription_active"])
+        session = create_checkout_session(
+            merchant=merchant,
+            amount=data["amount"],
+            currency=data.get("currency", "USD"),
+            email=data["email"],
+        )
 
-    # ---------------- USAGE PLAN ----------------
-    if plan.plan_type == "usage":
+        return JsonResponse(session)
+    
+from apps.billing.services import retry_payment
+
+
+class RetryPaymentAPI(View):
+
+    def post(self, request, reference):
+
+        retry_record = retry_payment(
+            reference=reference,
+        )
+
         return JsonResponse({
-            "status": "success",
-            "message": "Usage plan activated",
+            "checkout_url": retry_record.payment_link,
+            "reference": retry_record.provider_reference,
         })
 
-    # ---------------- SUBSCRIPTION PLAN ----------------
-    result = create_recurring_charge(
-        merchant=merchant,
-        plan=plan,
-    )
-
-    return JsonResponse({
-        "confirmation_url": result["confirmation_url"]
-    })
+from apps.billing.models import BillingRecord
 
 
-@csrf_exempt
-def confirm_subscription(request):
-    charge_id = request.GET.get("charge_id")
-    shop = request.GET.get("shop")
+class PaymentStatusAPI(View):
 
-    merchant = Merchant.objects.get(shop_domain=shop)
+    def get(self, request, reference):
 
-    success = activate_recurring_charge(
-        merchant=merchant,
-        charge_id=charge_id,
-    )
+        try:
+            record = BillingRecord.objects.get(
+                provider_reference=reference
+            )
+        except BillingRecord.DoesNotExist:
+            return JsonResponse(
+                {"detail": "Not found"},
+                status=404,
+            )
 
-    if not success:
-        return HttpResponseRedirect("/billing/failed")
-
-    return HttpResponseRedirect("/dashboard")
+        return JsonResponse({
+            "status": record.status,
+            "amount": str(record.amount),
+            "currency": record.currency,
+        })

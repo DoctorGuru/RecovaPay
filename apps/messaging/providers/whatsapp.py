@@ -1,31 +1,23 @@
-from decimal import Decimal
-import logging
-from django.template.loader import render_to_string
-
-logger = logging.getLogger(__name__)
+from apps.messaging.providers.base import BaseProvider
 
 
-def send_whatsapp(*, recipient: str, context: dict) -> dict:
-    try:
-        template = f"recovery/{context['type']}_whatsapp.txt"
+class WhatsAppProvider(BaseProvider):
 
-        message = render_to_string(template, context)
+    def send(self, *, to, content: str, metadata: dict) -> dict:
+        """
+        Replace with real provider (Twilio / Meta / Termii)
+        """
+        try:
+            # simulate send
+            return {
+                "success": True,
+                "provider_message_id": "mock-wa-id",
+                "error": None,
+            }
 
-        logger.info(f"[WhatsApp] Sending to {recipient}: {message}")
-
-        return {
-            "delivered": True,
-            "cost": Decimal("0.03"),
-            "external_id": None,
-            "error": None,
-        }
-
-    except Exception as e:
-        logger.exception("WhatsApp failed")
-
-        return {
-            "delivered": False,
-            "cost": Decimal("0"),
-            "external_id": None,
-            "error": str(e),
-        }
+        except Exception as e:
+            return {
+                "success": False,
+                "provider_message_id": None,
+                "error": str(e),
+            }

@@ -1,175 +1,291 @@
-from decimal import Decimal, ROUND_HALF_UP
-from django.utils import timezone
-from django.db import transaction, IntegrityError
-from django.db.models import Sum
+import logging
+from decimal import Decimal
 
-from apps.billing.models import BillingLedger
-from apps.analytics.models import RecoveryEvent
-from apps.billing.tasks import bill_merchant_usage_task
-from apps.shopify_integration.services.billing import create_usage_charge
+from django.db import transaction
+
+from apps.billing.models import (
+    BillingStatus,
+)
+
+from apps.billing.providers import (
+    get_provider,
+)
+
+from apps.billing.selectors import (
+    get_retryable_billing_record,
+)
+
+from apps.billing.invoices.services import (
+    create_invoice,
+    mark_invoice_paid,
+    fail_invoice,
+    expire_invoice,
+)
+
+logger = logging.getLogger(__name__)
 
 
-# -------------------------------------------------------
-# PER-EVENT BILLING (USAGE ONLY)
-# -------------------------------------------------------
-
+# ==========================================
+# CHECKOUT SESSION
+# ==========================================
 @transaction.atomic
-def bill_recovery_event(recovery_event: RecoveryEvent):
+def create_checkout_session(
+    *,
+    merchant,
+    amount,
+    currency,
+    email,
+    metadata=None,
+):
     """
-    Creates a billing ledger entry for a recovered event.
-    Fully idempotent and concurrency-safe.
-    Only applies to USAGE-based plans.
-    """
-
-    if not recovery_event.recovered:
-        return None
-
-    merchant = recovery_event.merchant
-    plan = merchant.subscription_plan
-
-    if not plan:
-        return None
-
-    # ❌ Subscription plan → skip usage billing
-    if plan.plan_type == "subscription":
-        return None
-
-    rate = plan.usage_fee_percent or Decimal("0")
-
-    billed_amount = (
-        recovery_event.recovered_amount *
-        (rate / Decimal("100"))
-    ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-
-    try:
-        entry = BillingLedger.objects.create(
-            merchant=merchant,
-            recovery_event=recovery_event,
-            recovered_amount=recovery_event.recovered_amount,
-            billing_rate=rate,
-            billed_amount=billed_amount,
-        )
-    except IntegrityError:
-        return recovery_event.billing_entry
-
-    # Trigger async aggregation billing
-    bill_merchant_usage_task.delay(merchant.id)
-
-    return entry
-
-
-# -------------------------------------------------------
-# MONTHLY TRACKING
-# -------------------------------------------------------
-
-def get_billed_amount_this_month(merchant):
-    """
-    Returns total amount successfully billed this month.
+    Creates hosted checkout session
     """
 
-    start_of_month = timezone.now().replace(
-        day=1, hour=0, minute=0, second=0, microsecond=0
-    )
+    amount = Decimal(str(amount))
 
-    return (
-        BillingLedger.objects.filter(
-            merchant=merchant,
-            billed=True,
-            billed_at__gte=start_of_month,
-        ).aggregate(total=Sum("billed_amount"))["total"]
-        or Decimal("0")
-    )
-
-
-# -------------------------------------------------------
-# USAGE BILLING (AGGREGATED → SHOPIFY)
-# -------------------------------------------------------
-
-@transaction.atomic
-def bill_merchant_usage(merchant):
-    """
-    Creates ONE Shopify usage charge for all unbilled ledger entries.
-    Applies ONLY to usage-based plans.
-    """
-
-    plan = merchant.subscription_plan
-
-    if not plan:
-        return None
-
-    # ❌ Subscription → do not process usage billing
-    if plan.plan_type == "subscription":
-        return None
-
-    entries = (
-        BillingLedger.objects
-        .select_for_update()
-        .filter(merchant=merchant, billed=False)
-        .order_by("created_at")
-    )
-
-    if not entries.exists():
-        return None
-
-    total_unbilled = (
-        entries.aggregate(total=Sum("billed_amount"))["total"]
-        or Decimal("0")
-    )
-
-    billed_this_month = get_billed_amount_this_month(merchant)
-
-    # Prefer plan cap, fallback to merchant cap for backward compatibility
-    monthly_cap = plan.monthly_usage_cap or getattr(merchant, "monthly_billing_cap", Decimal("0"))
-
-    if monthly_cap:
-        remaining_cap = monthly_cap - billed_this_month
-        if remaining_cap <= 0:
-            return None
-
-        billable_amount = min(total_unbilled, remaining_cap)
-    else:
-        billable_amount = total_unbilled
-
-    if billable_amount <= 0:
-        return None
-
-    # ---------------- Shopify Usage Charge ---------------- #
-
-    usage_record_id = create_usage_charge(
+    invoice = create_invoice(
         merchant=merchant,
-        amount=billable_amount,
+        amount=amount,
+        currency=currency,
+        email=email,
+        provider_name="paystack",
+        metadata=metadata,
     )
 
-    # ---------------- Ledger Settlement ---------------- #
-
-    remaining = billable_amount
-    billed_ids = []
-
-    for entry in entries:
-        if remaining <= 0:
-            break
-
-        if entry.billed_amount <= remaining:
-            remaining -= entry.billed_amount
-            billed_ids.append(entry.id)
-
-    BillingLedger.objects.filter(id__in=billed_ids).update(
-        billed=True,
-        billed_at=timezone.now(),
+    logger.info(
+        "Billing checkout session created",
+        extra={
+            "merchant_id": str(merchant.id),
+            "invoice_id": str(invoice.id),
+            "reference": (
+                invoice.provider_reference
+            ),
+        },
     )
 
-    return usage_record_id
+    return {
+        "checkout_url": invoice.payment_link,
+        "reference": (
+            invoice.provider_reference
+        ),
+    }
 
 
-# -------------------------------------------------------
-# MANUAL SETTLEMENT (UTILITY)
-# -------------------------------------------------------
+# ==========================================
+# PAYMENT WEBHOOK HANDLER
+# ==========================================
+@transaction.atomic
+def handle_payment_webhook(
+    *,
+    provider_name,
+    request,
+    payload,
+):
+    """
+    Handles provider payment webhooks safely
+    """
 
-def mark_entries_as_billed(entry_ids):
-    BillingLedger.objects.filter(
-        id__in=entry_ids,
-        billed=False,
-    ).update(
-        billed=True,
-        billed_at=timezone.now(),
+    provider = get_provider(
+        provider_name
     )
+
+    # ==========================================
+    # VERIFY WEBHOOK
+    # ==========================================
+    if not provider.verify_webhook(
+        request
+    ):
+
+        logger.warning(
+            "Invalid webhook signature",
+            extra={
+                "provider": provider_name,
+            },
+        )
+
+        return
+
+    # ==========================================
+    # PARSE PAYLOAD
+    # ==========================================
+    parsed = provider.parse_webhook(
+        payload
+    )
+
+    if parsed.get("status") == "ignored":
+        return
+
+    reference = parsed.get(
+        "reference"
+    )
+
+    if not reference:
+
+        logger.warning(
+            "Webhook missing reference",
+            extra={
+                "provider": provider_name,
+            },
+        )
+
+        return
+
+    # ==========================================
+    # LOCK INVOICE
+    # ==========================================
+    from apps.billing.invoices.selectors import (
+        get_invoice_by_reference,
+    )
+
+    invoice = get_invoice_by_reference(
+        reference
+    )
+
+    if not invoice:
+
+        logger.warning(
+            "Invoice not found",
+            extra={
+                "reference": reference,
+            },
+        )
+
+        return
+
+    # ==========================================
+    # SUCCESS
+    # ==========================================
+    if parsed["status"] == "success":
+
+        # Idempotency
+        if invoice.status == BillingStatus.PAID:
+            return
+
+        mark_invoice_paid(invoice)
+
+        # ------------------------
+        # AUTO REACTIVATE
+        # ------------------------
+        from apps.billing.dunning.services import (
+            reactivate_merchant,
+        )
+
+        reactivate_merchant(
+            invoice.merchant
+        )
+
+        logger.info(
+            "Billing payment successful",
+            extra={
+                "merchant_id": str(
+                    invoice.merchant_id
+                ),
+                "reference": reference,
+            },
+        )
+
+        return
+
+    # ==========================================
+    # FAILURE
+    # ==========================================
+    if parsed["status"] == "failed":
+
+        fail_invoice(
+            invoice=invoice,
+            reason=parsed.get("reason"),
+        )
+
+        logger.warning(
+            "Billing payment failed",
+            extra={
+                "merchant_id": str(
+                    invoice.merchant_id
+                ),
+                "reference": reference,
+                "reason": parsed.get(
+                    "reason"
+                ),
+            },
+        )
+
+
+# ==========================================
+# RETRY PAYMENT
+# ==========================================
+@transaction.atomic
+def retry_payment(
+    *,
+    reference,
+):
+    """
+    Creates retry payment session
+    """
+
+    record = (
+        get_retryable_billing_record(
+            reference
+        )
+    )
+
+    if not record:
+
+        raise ValueError(
+            "Billing record not retryable"
+        )
+
+    # ==========================================
+    # EXPIRE OLD INVOICE
+    # ==========================================
+    expire_invoice(record)
+
+    # ==========================================
+    # CREATE NEW INVOICE
+    # ==========================================
+    retry_invoice = create_invoice(
+        merchant=record.merchant,
+        amount=record.amount,
+        currency=record.currency,
+        email=record.email,
+        provider_name=record.provider,
+        metadata={
+            "retry_of": str(record.id),
+        },
+    )
+
+    retry_invoice.retry_count = (
+        record.retry_count + 1
+    )
+
+    retry_invoice.last_retry_at = (
+        record.updated_at
+    )
+
+    retry_invoice.save(
+        update_fields=[
+            "retry_count",
+            "last_retry_at",
+        ]
+    )
+
+    logger.info(
+        "Billing retry session created",
+        extra={
+            "merchant_id": str(
+                record.merchant_id
+            ),
+            "old_reference": reference,
+            "new_reference": (
+                retry_invoice.provider_reference
+            ),
+        },
+    )
+
+    return {
+        "checkout_url": (
+            retry_invoice.payment_link
+        ),
+        "reference": (
+            retry_invoice.provider_reference
+        ),
+    }

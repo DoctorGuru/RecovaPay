@@ -1,114 +1,88 @@
 from django.db import models
-from apps.merchants.models import Merchant
 
 
-class RecoveryAttemptLog(models.Model):
-    """
-    Operational log for recovery attempts.
-    Designed for idempotency, observability, and safe retries.
-    """
+class RecoveryStatus(models.TextChoices):
+    PENDING = "pending"
+    ACTIVE = "active"
+    RECOVERED = "recovered"
+    FAILED = "failed"
 
-    # ---------------------------------------------------
-    # CORE RELATIONSHIP
-    # ---------------------------------------------------
 
-    merchant = models.ForeignKey(
-        Merchant,
-        on_delete=models.CASCADE,
-        related_name="recovery_logs"
-    )
+class Recovery(models.Model):
+    merchant = models.ForeignKey("merchants.Merchant", on_delete=models.CASCADE, related_name="recoveries",)
+    order_id = models.CharField(max_length=255)
 
-    entity_type = models.CharField(
-        max_length=30,
-        choices=(
-            ("abandoned_cart", "Abandoned Cart"),
-            ("failed_payment", "Failed Payment"),
-        ),
-    )
-
-    entity_id = models.CharField(max_length=100)
-
-    customer_identifier = models.CharField(max_length=255)
-
-    # ---------------------------------------------------
-    # CHANNEL
-    # ---------------------------------------------------
-
-    channel = models.CharField(
-        max_length=20,
-        choices=(
-            ("sms", "SMS"),
-            ("whatsapp", "WhatsApp"),
-            ("email", "Email"),
-        ),
-    )
-
-    # ---------------------------------------------------
-    # STATE MACHINE (Single source of truth)
-    # ---------------------------------------------------
+    amount = models.DecimalField(max_digits=12, decimal_places=2)
+    currency = models.CharField(max_length=10)
+    failure_reason = models.CharField(max_length=50)
 
     status = models.CharField(
         max_length=20,
-        choices=[
-            ("scheduled", "Scheduled"),
-            ("processing", "Processing"),
-            ("delivered", "Delivered"),
-            ("failed", "Failed"),
-            ("cancelled", "Cancelled"),
-        ],
-        default="scheduled",
+        choices=RecoveryStatus.choices,
+        default=RecoveryStatus.PENDING,
     )
 
-    # ---------------------------------------------------
-    # ATTEMPT CONTROL
-    # ---------------------------------------------------
+    email = models.EmailField(blank=True, null=True,)
+    phone = models.CharField(max_length=20, blank=True, null=True,)
+    
+    attempt_count = models.IntegerField(default=0)
+    max_attempts = models.IntegerField(default=5)
 
-    attempt_number = models.PositiveIntegerField()
+    last_attempt_at = models.DateTimeField(null=True, blank=True)
+    next_attempt_at = models.DateTimeField(null=True, blank=True)
 
-    retry_count = models.PositiveIntegerField(default=0)
+    recovered_at = models.DateTimeField(null=True, blank=True)
+    external_payment_id = models.CharField(max_length=255, unique=True)
 
-    # ---------------------------------------------------
-    # TIMESTAMPS
-    # ---------------------------------------------------
+    metadata = models.JSONField(default=dict, blank=True)
 
-    scheduled_at = models.DateTimeField(db_index=True)
-    processing_started_at = models.DateTimeField(null=True, blank=True)
-    sent_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
 
-    # ---------------------------------------------------
-    # RESULT DATA
-    # ---------------------------------------------------
+    timezone = models.CharField(max_length=50, default="UTC")
 
-    delivered = models.BooleanField(default=False)  # keep (fast filtering)
-    cost = models.DecimalField(max_digits=10, decimal_places=4, default=0)
+    priority = models.IntegerField(default=0)
+    last_channel = models.CharField(max_length=20, null=True, blank=True)
+    last_template = models.CharField(max_length=100, null=True, blank=True)
+    used_templates = models.JSONField(default=list, blank=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=["merchant_id"]),
+            models.Index(fields=["status"]),
+            models.Index(fields=["order_id"]),
+        ]
+
+
+class RecoveryAttempt(models.Model):
+    recovery = models.ForeignKey(
+        Recovery,
+        on_delete=models.CASCADE,
+        related_name="attempts",
+    )
+
+    attempt_number = models.IntegerField()
+
+    channel = models.CharField(max_length=20)  # email, whatsapp, sms
+    template = models.CharField(max_length=100)
+
+    status = models.CharField(max_length=20)  # sent, failed
 
     provider_response = models.JSONField(null=True, blank=True)
 
-    # ---------------------------------------------------
-    # METADATA
-    # ---------------------------------------------------
-
-    created_at = models.DateTimeField(auto_now_add=True)
-
-    # ---------------------------------------------------
-    # CONSTRAINTS (VERY IMPORTANT)
-    # ---------------------------------------------------
+    sent_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
-        constraints = [
-            models.UniqueConstraint(
-                fields=["merchant", "entity_type", "entity_id", "attempt_number"],
-                name="unique_recovery_attempt_per_step"
-            )
-        ]
-
         indexes = [
-            models.Index(fields=["merchant", "status"]),
-            models.Index(fields=["merchant", "scheduled_at"]),
-            models.Index(fields=["entity_type", "entity_id"]),
-            models.Index(fields=["status", "scheduled_at"]),  # 🔥 worker queries
+            models.Index(fields=["recovery", "attempt_number"]),
         ]
 
-    def __str__(self):
-        return f"{self.merchant_id} | {self.entity_type} | {self.channel} | attempt {self.attempt_number}"
+
+class BanditConfig(models.Model):
+    merchant = models.OneToOneField("merchants.Merchant", on_delete=models.CASCADE, 
+    related_name="bandit_config",)
     
+    exploration_rate = models.FloatField(default=0.2)  # 20%
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)

@@ -1,112 +1,106 @@
 from django.db import models
-from django.conf import settings
-import pytz
+from django.utils import timezone as dj_timezone
+import secrets
+import uuid
 
+class BillingType(models.TextChoices):
+    SUBSCRIPTION = "subscription"
+    USAGE = "usage"
 
 class Merchant(models.Model):
-    owner = models.ForeignKey(
-        settings.AUTH_USER_MODEL,
-        on_delete=models.CASCADE,
-        related_name="merchants"
-    )
+    """
+    Core merchant entity (tenant)
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
 
     name = models.CharField(max_length=255)
 
-    shop_domain = models.CharField(
-        max_length=255,
-        unique=True,
-        help_text="myshopify.com domain"
-    )
-
-    access_token = models.CharField(max_length=255, null=True, blank=True)
-
-    recovery_fee_percent = models.DecimalField(
-    max_digits=5,
-    decimal_places=2,
-    default=10.00,)
-
-    monthly_billing_cap = models.DecimalField(
-        max_digits=12,
-        decimal_places=2,
-        default=10000,
-    )
-
-    # ---------------- Shopify Billing ----------------
-
-    shopify_recurring_charge_id = models.CharField(
-        max_length=255,
-        null=True,
-        blank=True
-    )
-
-    usage_line_item_id = models.CharField(
-        max_length=255,
-        null=True,
-        blank=True
-    )
-
-    # ---------------- Installation ----------------
+    email = models.EmailField(null=True, blank=True,)
 
     is_active = models.BooleanField(default=True)
 
-    is_installed = models.BooleanField(
-        default=False,
-        help_text="Whether Shopify app is installed"
+    # ------------------------
+    # REGION / CONFIG
+    # ------------------------
+    timezone = models.CharField(max_length=50, default="UTC")
+    currency = models.CharField(max_length=10, default="USD")
+
+    # ------------------------
+    # BILLING / PLAN (future-ready)
+    # ------------------------
+    billing_type = models.CharField(
+        max_length=20,
+        choices=BillingType.choices,
+        default=BillingType.SUBSCRIPTION,
     )
-    installed_at = models.DateTimeField(null=True, blank=True)
-    uninstalled_at = models.DateTimeField(null=True, blank=True)
+    is_billing_active = models.BooleanField(default=False)
 
-    # ---------------- Plans ----------------
+    # ------------------------
+    # METADATA
+    # ------------------------
+    metadata = models.JSONField(default=dict, blank=True)
 
-    subscription_plan = models.ForeignKey(
-        "billing.SubscriptionPlan",
-        null=True,
-        blank=True,
-        on_delete=models.SET_NULL,
-    )
-    subscription_active = models.BooleanField(default=False)
-
-    # ---------------- Messaging Preferences ----------------
-
-    prefer_whatsapp = models.BooleanField(default=False)
-    prefer_email = models.BooleanField(default=True)
-    prefer_sms = models.BooleanField(default=True)
-    country_code = models.CharField(max_length=2, default="US")
-
-    quiet_hours_start = models.TimeField(
-        default="22:00",
-        help_text="Do not send messages after this time (merchant local time)"
-    )
-
-    quiet_hours_end = models.TimeField(
-        default="08:00",
-        help_text="Do not send messages before this time (merchant local time)"
-    )
-
-    max_messages_per_customer_per_day = models.PositiveIntegerField(
-        default=3,
-        help_text="Throttle recovery messages per customer per day"
-    )
-
-    timezone = models.CharField(
-        max_length=50,
-        default="UTC",
-        choices=[(tz, tz) for tz in pytz.all_timezones],
-    )
-
-    # ---------------- Timestamps ----------------
-
-    created_at = models.DateTimeField(auto_now_add=True)
+    created_at = models.DateTimeField(default=dj_timezone.now)
     updated_at = models.DateTimeField(auto_now=True)
 
-    # ---------------- Indexing ----------------
+    def __str__(self):
+        return self.name
+    
 
-    class Meta:
-        indexes = [
-            models.Index(fields=["shop_domain"]),
-            models.Index(fields=["owner"]),
-        ]
+class MerchantAPIKey(models.Model):
+    """
+    API key for SaaS access
+    """
+
+    merchant = models.ForeignKey(
+        Merchant,
+        on_delete=models.CASCADE,
+        related_name="api_keys",
+    )
+
+    key = models.CharField(max_length=64, unique=True, db_index=True)
+
+    name = models.CharField(max_length=100, blank=True)
+
+    is_active = models.BooleanField(default=True)
+
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    def save(self, *args, **kwargs):
+        if not self.key:
+            self.key = secrets.token_hex(32)
+        super().save(*args, **kwargs)
 
     def __str__(self):
-        return f"{self.name} ({self.shop_domain})"
+        return f"{self.merchant.name} API Key"
     
+class MerchantSettings(models.Model):
+    """
+    Advanced configuration per merchant
+    """
+
+    merchant = models.OneToOneField(
+        Merchant,
+        on_delete=models.CASCADE,
+        related_name="settings",
+    )
+
+    # Recovery tuning
+    high_value_threshold = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        default=100
+    )
+
+    max_recovery_attempts = models.IntegerField(default=3)
+
+    # Messaging preferences
+    enable_whatsapp = models.BooleanField(default=True)
+    enable_email = models.BooleanField(default=True)
+
+    # Quiet hours override
+    start_hour = models.IntegerField(default=8)
+    end_hour = models.IntegerField(default=21)
+
+    created_at = models.DateTimeField(auto_now_add=True)

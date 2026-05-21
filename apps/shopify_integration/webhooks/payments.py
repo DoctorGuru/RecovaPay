@@ -1,67 +1,78 @@
-from apps.shopify_integration.webhooks.utils import create_event_or_skip
-from apps.recovery.tasks import start_failed_payment_recovery_task
+import json
 
-from apps.merchants.models import Merchant
-from apps.orders.models import Order
+from apps.recovery.services import create_recovery, mark_recovered
+from apps.recovery.models import Recovery
 
 
-def payment_failed(payload, shop, webhook_id):
-    event, created = create_event_or_skip(
-        webhook_id=webhook_id,
-        topic="payments/fail",
-        shop=shop,
-        payload=payload,
-    )
+def handle_payment_failed(*, store, data):
+    """
+    Business logic for failed payment
+    """
 
-    if not created:
+    external_payment_id = str(data.get("id"))
+
+    # Idempotency
+    if Recovery.objects.filter(
+        external_payment_id=external_payment_id
+    ).exists():
         return
 
-    try:
-        # -------------------------------------------------
-        # 1️⃣ Get merchant (SAFE)
-        # -------------------------------------------------
-        merchant = Merchant.objects.filter(shop_domain=shop).first()
+    amount = data.get("total_price") or data.get("amount")
+    currency = data.get("currency")
 
-        if not merchant:
-            event.mark_failed("Merchant not found")
-            return
+    customer = data.get("customer") or {}
 
-        # -------------------------------------------------
-        # 2️⃣ Normalize / upsert order
-        # -------------------------------------------------
-        order, _ = Order.objects.update_or_create(
-            shopify_order_id=payload.get("order_id"),
-            defaults={
-                "merchant": merchant,
-                "customer_email": payload.get("email"),
-                "customer_phone": payload.get("phone"),
-                "payment_status": "FAILED",
-                "is_recoverable": True,
-            },
-        )
+    email = customer.get("email")
+    phone = customer.get("phone")
 
-        # -------------------------------------------------
-        # 3️⃣ Extract customer identifier
-        # -------------------------------------------------
-        customer_identifier = (
-            order.customer_phone or order.customer_email
-        )
+    failure_reason = data.get("financial_status", "unknown")
+    order_id = data.get("id")
 
-        if not customer_identifier:
-            event.mark_processed()
-            return
+    create_recovery(
+        merchant_id=store.merchant_id,
+        order_id=order_id,
+        amount=amount,
+        currency=currency,
+        email=email,
+        phone=phone,
+        failure_reason=failure_reason,
+        external_payment_id=external_payment_id,
+        status="pending",
+    )
 
-        # -------------------------------------------------
-        # 4️⃣ Trigger recovery (Celery)
-        # -------------------------------------------------
-        start_failed_payment_recovery_task.delay(
-            merchant_id=merchant.id,
-            order_id=order.id,
-            customer_identifier=customer_identifier,
-        )
 
-        event.mark_processed()
+def handle_payment_success(*, store, data):
+    """
+    Business logic for successful payment
+    """
 
-    except Exception as e:
-        event.mark_failed(str(e))
-        raise
+    external_payment_id = str(data.get("id"))
+    order_id = data.get("id")
+
+    amount = data.get("total_price") or data.get("amount")
+
+    recovery = None
+
+    if external_payment_id:
+        recovery = Recovery.objects.filter(
+            external_payment_id=external_payment_id,
+            merchant_id=store.merchant_id,
+        ).first()
+
+    if not recovery and order_id:
+        recovery = Recovery.objects.filter(
+            order_id=order_id,
+            merchant_id=store.merchant_id,
+            status__in=["pending", "active"],
+        ).first()
+
+    if not recovery:
+        return
+
+    if recovery.status == "recovered":
+        return
+
+    mark_recovered(
+        recovery=recovery,
+        amount=amount,
+    )

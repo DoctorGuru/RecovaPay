@@ -1,27 +1,16 @@
-from decimal import Decimal
+from abc import ABC, abstractmethod
 
 
-class BaseProvider:
-    """
-    Base messaging provider.
-    All providers MUST return a standardized response.
-    """
+class BaseProvider(ABC):
 
-    def send(self, *, recipient: str, context: dict) -> dict:
-        raise NotImplementedError("Provider must implement send()")
-
-    def success_response(self, *, cost=0, external_id=None):
-        return {
-            "delivered": True,
-            "cost": Decimal(str(cost)),
-            "external_id": external_id,
-            "error": None,
+    @abstractmethod
+    def send(self, *, to, content: str, metadata: dict) -> dict:
+        """
+        Returns:
+        {
+            "success": bool,
+            "provider_message_id": str,
+            "error": str | None
         }
-
-    def failure_response(self, *, error="unknown error"):
-        return {
-            "delivered": False,
-            "cost": Decimal("0"),
-            "external_id": None,
-            "error": error,
-        }
+        """
+        pass
