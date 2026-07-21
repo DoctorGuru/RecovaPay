@@ -1,138 +1,148 @@
+from django.db.models import QuerySet
 from django.utils import timezone
-from datetime import timedelta
+
+from django.shortcuts import get_object_or_404
+
 
 from apps.billing.models import (
     MerchantSubscription,
     SubscriptionStatus,
+    SubscriptionPlan,
 )
 
 
-# ==========================================
-# GET MERCHANT SUBSCRIPTION
-# ==========================================
-def get_merchant_subscription(
+# ==========================================================
+# BASE QUERYSET
+# ==========================================================
+
+SUBSCRIPTION_QS = (
+    MerchantSubscription.objects
+    .select_related(
+        "merchant",
+        "plan",
+    )
+)
+
+
+# ==========================================================
+# SINGLE SUBSCRIPTION
+# ==========================================================
+
+def get_subscription(
+    subscription_id,
+) -> MerchantSubscription | None:
+    """
+    Returns a subscription by ID.
+    """
+
+    return SUBSCRIPTION_QS.filter(
+        id=subscription_id,
+    ).first()
+
+
+def get_subscription_for_merchant(
     merchant,
-):
+) -> MerchantSubscription | None:
     """
-    Returns merchant subscription
-    """
-
-    return (
-        MerchantSubscription.objects
-        .select_related("plan")
-        .filter(
-            merchant=merchant,
-        )
-        .first()
-    )
-
-
-# ==========================================
-# GET ACTIVE SUBSCRIPTIONS
-# ==========================================
-def get_active_subscriptions():
-    """
-    Returns all active subscriptions
+    Returns the merchant's subscription.
     """
 
-    return (
-        MerchantSubscription.objects
-        .select_related(
-            "merchant",
-            "plan",
-        )
-        .filter(
-            status=SubscriptionStatus.ACTIVE,
-        )
-    )
+    return SUBSCRIPTION_QS.filter(
+        merchant=merchant,
+    ).first()
 
 
-# ==========================================
-# GET DUE SUBSCRIPTIONS
-# ==========================================
-def get_due_subscriptions():
+def get_active_subscription(
+    merchant,
+) -> MerchantSubscription | None:
     """
-    Subscriptions ready for renewal
+    Returns the merchant's active subscription.
     """
 
-    now = timezone.now()
-
-    return (
-        MerchantSubscription.objects
-        .select_related(
-            "merchant",
-            "plan",
-        )
-        .filter(
-            status=SubscriptionStatus.ACTIVE,
-            next_billing_at__lte=now,
-        )
-    )
+    return SUBSCRIPTION_QS.filter(
+        merchant=merchant,
+        status=SubscriptionStatus.ACTIVE,
+    ).first()
 
 
-# ==========================================
-# GET PAST DUE SUBSCRIPTIONS
-# ==========================================
-def get_past_due_subscriptions():
+def get_trial_subscription(
+    merchant,
+) -> MerchantSubscription | None:
     """
-    Past due subscriptions
+    Returns the merchant's trial subscription.
     """
 
-    return (
-        MerchantSubscription.objects
-        .select_related(
-            "merchant",
-            "plan",
-        )
-        .filter(
-            status=SubscriptionStatus.PAST_DUE,
-        )
-    )
+    return SUBSCRIPTION_QS.filter(
+        merchant=merchant,
+        status=SubscriptionStatus.TRIAL,
+    ).first()
 
 
-# ==========================================
-# GET CANCELLED SUBSCRIPTIONS
-# ==========================================
-def get_cancelled_subscriptions():
+# ==========================================================
+# COLLECTIONS
+# ==========================================================
+
+def get_due_for_renewal() -> QuerySet[MerchantSubscription]:
     """
-    Cancelled subscriptions
-    """
-
-    return (
-        MerchantSubscription.objects
-        .select_related(
-            "merchant",
-            "plan",
-        )
-        .filter(
-            status=SubscriptionStatus.CANCELLED,
-        )
-    )
-
-
-# ==========================================
-# GET EXPIRING SUBSCRIPTIONS
-# ==========================================
-def get_expiring_subscriptions(
-    days=3,
-):
-    """
-    Subscriptions expiring soon
+    Returns subscriptions due for renewal.
     """
 
     now = timezone.now()
 
-    future = now + timedelta(days=days)
-
-    return (
-        MerchantSubscription.objects
-        .select_related(
-            "merchant",
-            "plan",
-        )
-        .filter(
-            status=SubscriptionStatus.ACTIVE,
-            current_period_end__lte=future,
-            current_period_end__gte=now,
-        )
+    return SUBSCRIPTION_QS.filter(
+        status=SubscriptionStatus.ACTIVE,
+        next_billing_at__lte=now,
     )
+
+
+def get_expired_trials() -> QuerySet[MerchantSubscription]:
+    """
+    Returns trial subscriptions that have expired.
+    """
+
+    now = timezone.now()
+
+    return SUBSCRIPTION_QS.filter(
+        status=SubscriptionStatus.TRIAL,
+        current_period_end__lte=now,
+    )
+
+
+def get_suspended_subscriptions() -> QuerySet[MerchantSubscription]:
+    """
+    Returns suspended subscriptions.
+    """
+
+    return SUBSCRIPTION_QS.filter(
+        status=SubscriptionStatus.SUSPENDED,
+    )
+
+
+def get_cancelled_subscriptions() -> QuerySet[MerchantSubscription]:
+    """
+    Returns cancelled subscriptions.
+    """
+
+    return SUBSCRIPTION_QS.filter(
+        status=SubscriptionStatus.CANCELLED,
+    )
+
+
+def get_plan(plan_id):
+    """
+    Return an active subscription plan.
+    """
+    return get_object_or_404(
+        SubscriptionPlan,
+        id=plan_id,
+        is_active=True,
+    )
+
+
+def get_active_plans() -> QuerySet[SubscriptionPlan]:
+    """
+    Returns all active subscription plans.
+    """
+    return SubscriptionPlan.objects.filter(
+        is_active=True,
+    ).order_by("price")

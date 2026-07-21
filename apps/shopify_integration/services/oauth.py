@@ -1,61 +1,106 @@
-import hmac
 import hashlib
-import requests
+import hmac
+import logging
+
 from urllib.parse import urlencode
 
-from django.conf import settings
-from django.core.exceptions import PermissionDenied, ValidationError
+import requests
+
+from config.settings import base as settings
+from django.core.exceptions import (
+    PermissionDenied,
+    ValidationError,
+)
 from django.db import transaction
 
-from apps.shopify_integration.models import ShopifyStore
 from apps.merchants.models import Merchant
+from apps.shopify_integration.models import ShopifyStore
+
+logger = logging.getLogger(__name__)
 
 
-# ---------------------------------------------------
-# Install URL Builder
-# ---------------------------------------------------
+# =====================================================
+# HELPERS
+# =====================================================
 
-def build_install_url(shop: str, state: str) -> str:
+def validate_shop_domain(shop: str) -> str:
     """
-    Builds Shopify OAuth install URL.
+    Basic Shopify domain validation.
     """
 
     if not shop:
-        raise ValidationError("Shop domain is required.")
+        raise ValidationError(
+            "Shop domain is required."
+        )
+
+    shop = shop.strip().lower()
+
+    if not shop.endswith(".myshopify.com"):
+        raise ValidationError(
+            "Invalid Shopify shop domain."
+        )
+
+    return shop
+
+
+# =====================================================
+# INSTALL URL
+# =====================================================
+
+def build_install_url(
+    *,
+    shop: str,
+    state: str,
+) -> str:
+    """
+    Build Shopify OAuth install URL.
+    """
+
+    shop = validate_shop_domain(shop)
 
     params = {
         "client_id": settings.SHOPIFY_API_KEY,
         "scope": settings.SHOPIFY_SCOPES,
-        "redirect_uri": f"{settings.SHOPIFY_APP_URL}/shopify/callback/",
+       "redirect_uri": settings.SHOPIFY_CALLBACK_URL,
         "state": state,
     }
 
-    return f"https://{shop}/admin/oauth/authorize?{urlencode(params)}"
+    return (
+        f"https://{shop}"
+        f"/admin/oauth/authorize?"
+        f"{urlencode(params)}"
+    )
 
 
-# ---------------------------------------------------
-# HMAC Verification
-# ---------------------------------------------------
+# =====================================================
+# OAUTH HMAC
+# =====================================================
 
-def verify_oauth_hmac(params: dict) -> None:
+def verify_oauth_hmac(
+    params: dict,
+) -> None:
     """
-    Verifies Shopify OAuth callback HMAC.
-    Raises PermissionDenied if invalid.
+    Verify Shopify OAuth callback HMAC.
     """
 
-    hmac_from_shopify = params.get("hmac")
+    received_hmac = params.get("hmac")
 
-    if not hmac_from_shopify:
-        raise PermissionDenied("Missing OAuth HMAC.")
+    if not received_hmac:
+        raise PermissionDenied(
+            "Missing OAuth HMAC."
+        )
 
-    # Do NOT mutate original params
     filtered_params = {
-        k: v for k, v in params.items()
-        if k != "hmac"
+        key: value
+        for key, value in params.items()
+        if key != "hmac"
     }
 
     message = "&".join(
-        f"{k}={v}" for k, v in sorted(filtered_params.items())
+        f"{k}={v}"
+        for k, v in sorted(
+            filtered_params.items()
+        )
     )
 
     digest = hmac.new(
@@ -64,61 +109,127 @@ def verify_oauth_hmac(params: dict) -> None:
         hashlib.sha256,
     ).hexdigest()
 
-    if not hmac.compare_digest(digest, hmac_from_shopify):
-        raise PermissionDenied("Invalid OAuth HMAC.")
+    if not hmac.compare_digest(
+        digest,
+        received_hmac,
+    ):
+        raise PermissionDenied(
+            "Invalid OAuth HMAC."
+        )
 
 
-# ---------------------------------------------------
-# Token Exchange
-# ---------------------------------------------------
+# =====================================================
+# TOKEN EXCHANGE
+# =====================================================
 
-def exchange_code_for_token(shop: str, code: str) -> str:
+def exchange_code_for_token(*,shop: str,code: str,) -> str:
     """
-    Exchanges temporary OAuth code for permanent access token.
+    Exchange OAuth code for access token.
     """
 
-    if not shop or not code:
-        raise ValidationError("Shop and code are required.")
+    shop = validate_shop_domain(shop)
 
-    response = requests.post(
-        f"https://{shop}/admin/oauth/access_token",
-        json={
-            "client_id": settings.SHOPIFY_API_KEY,
-            "client_secret": settings.SHOPIFY_API_SECRET,
-            "code": code,
-        },
-        timeout=10,
-    )
+    if not code:
+        raise ValidationError(
+            "OAuth code is required."
+        )
 
-    response.raise_for_status()
+    try:
+
+        response = requests.post(
+            f"https://{shop}/admin/oauth/access_token",
+            json={
+                "client_id":
+                    settings.SHOPIFY_API_KEY,
+                "client_secret":
+                    settings.SHOPIFY_API_SECRET,
+                "code": code,
+            },
+            timeout=15,
+        )
+
+        if response.status_code >= 400:
+            raise ValidationError(
+                f"Shopify token exchange failed: "
+                f"{response.status_code} - {response.text}"
+            )
+
+    except requests.RequestException as exc:
+
+        logger.exception(
+            "shopify.oauth.token_exchange_failed",
+            extra={
+                "shop": shop,
+            },
+        )
+
+        raise ValidationError(
+            "Unable to obtain Shopify access token."
+        ) from exc
 
     data = response.json()
 
-    if "access_token" not in data:
-        raise ValidationError("Failed to obtain access token.")
+    token = data.get("access_token")
 
-    return data["access_token"]
+    if not token:
+        raise ValidationError(
+            "Shopify did not return an access token."
+        )
+
+    return token
 
 
-# ---------------------------------------------------
-# Store Connection
-# ---------------------------------------------------
+# =====================================================
+# STORE CONNECTION
+# =====================================================
 
 @transaction.atomic
-def connect_shopify_store(*, merchant: Merchant, shop: str, token: str) -> ShopifyStore:
+def connect_shopify_store(*,merchant: Merchant,shop: str,token: str,) -> ShopifyStore:
     """
-    Creates or updates ShopifyStore and links it to Merchant.
+    Create or update a merchant's Shopify store.
+
+    Rules:
+    - One merchant -> one Shopify store
+    - One Shopify store -> one merchant
+    - Re-installing updates the existing record
     """
 
     if not merchant:
         raise ValidationError("Merchant is required.")
 
-    store, _ = ShopifyStore.objects.update_or_create(
-        shop_domain=shop,
-        defaults={
-            "merchant": merchant,
-            "access_token": token,
-            "is_active": True,
+    shop = validate_shop_domain(shop)
+
+    existing_shop = (
+        ShopifyStore.objects
+        .filter(shop_domain=shop)
+        .exclude(merchant=merchant)
+        .first()
+    )
+
+    if existing_shop:
+        raise ValidationError(
+            "This Shopify store is already connected to another merchant."
+        )
+
+
+    store, created = (
+        ShopifyStore.objects.update_or_create(
+            merchant=merchant,
+            defaults={
+                "shop_domain": shop,
+                "access_token": token,
+                "is_active": True,
+                "uninstalled_at": None,
+            },
+        )
+    )
+
+    logger.info(
+        "shopify.store.%s",
+        "created" if created else "updated",
+        extra={
+            "merchant_id": str(merchant.id),
+            "shop": shop,
         },
     )
 

@@ -1,291 +1,281 @@
 import logging
-from decimal import Decimal
+from dataclasses import dataclass
 
 from django.db import transaction
-
-from apps.billing.models import (
-    BillingStatus,
-)
-
-from apps.billing.providers import (
-    get_provider,
-)
-
-from apps.billing.selectors import (
-    get_retryable_billing_record,
-)
-
+from apps.billing.models import PaymentStatus, SubscriptionStatus
 from apps.billing.invoices.services import (
-    create_invoice,
+    mark_invoice_failed,
     mark_invoice_paid,
-    fail_invoice,
-    expire_invoice,
+)
+
+from apps.billing.payments.services import (
+   
+    mark_payment_failed,
+    mark_payment_success,
+)
+
+from apps.billing.providers import get_provider
+from apps.billing.providers.exceptions import (
+    PaymentVerificationError,
+)
+from apps.billing.subscriptions.services import (
+    activate_subscription,
+    cancel_subscription,
+    suspend_subscription,
 )
 
 logger = logging.getLogger(__name__)
 
 
-# ==========================================
-# CHECKOUT SESSION
-# ==========================================
+# ==========================================================
+# SUBSCRIPTION
+# ==========================================================
+
 @transaction.atomic
-def create_checkout_session(
+def start_subscription(
     *,
     merchant,
-    amount,
-    currency,
-    email,
-    metadata=None,
+    subscription,
+    provider_name,
+    return_url,
 ):
     """
-    Creates hosted checkout session
+    Starts a subscription with the configured billing provider.
+
+    Unlike checkout-based providers, this method does NOT create
+    invoices or payment attempts. Those are created after the
+    provider confirms the subscription via callback/webhook.
     """
 
-    amount = Decimal(str(amount))
+    provider = get_provider(provider_name)
 
-    invoice = create_invoice(
-        merchant=merchant,
-        amount=amount,
-        currency=currency,
-        email=email,
-        provider_name="paystack",
-        metadata=metadata,
+    try:
+        provider_subscription = provider.create_subscription(
+            merchant=merchant,
+            plan=subscription.plan,
+            return_url=return_url,
+        )
+
+    except Exception:
+        logger.exception(
+            "billing.subscription.provider_error",
+            extra={
+                "merchant_id": str(merchant.id),
+                "provider": provider_name,
+            },
+        )
+        raise
+
+    subscription.provider = provider_name
+    subscription.provider_subscription_id = (
+        provider_subscription.subscription_id
+    )
+
+    subscription.save(
+        update_fields=[
+            "provider",
+            "provider_subscription_id",
+            "updated_at",
+        ],
     )
 
     logger.info(
-        "Billing checkout session created",
+        "billing.subscription.started",
         extra={
             "merchant_id": str(merchant.id),
-            "invoice_id": str(invoice.id),
-            "reference": (
-                invoice.provider_reference
-            ),
+            "subscription_id": str(subscription.id),
+            "provider": provider_name,
         },
     )
 
-    return {
-        "checkout_url": invoice.payment_link,
-        "reference": (
-            invoice.provider_reference
-        ),
-    }
+    return provider_subscription
 
 
-# ==========================================
-# PAYMENT WEBHOOK HANDLER
-# ==========================================
+# ==========================================================
+# SUCCESS
+# ==========================================================
+
 @transaction.atomic
-def handle_payment_webhook(
+def process_successful_payment(
     *,
-    provider_name,
-    request,
-    payload,
+    payment,
+    provider_transaction_id="",
+    provider_payload=None,
 ):
     """
-    Handles provider payment webhooks safely
+    Completes the billing workflow after a successful payment.
+    """
+
+    if payment.status == PaymentStatus.SUCCESS:
+        return payment
+
+    mark_payment_success(
+        payment,
+        provider_transaction_id=provider_transaction_id,
+        provider_payload=provider_payload,
+    )
+
+    invoice = payment.invoice
+
+    mark_invoice_paid(invoice)
+
+    if invoice.subscription:
+        activate_subscription(
+            invoice.subscription,
+        )
+
+    logger.info(
+        "billing.payment.completed",
+        extra={
+            "payment_id": str(payment.id),
+            "invoice_id": str(invoice.id),
+        },
+    )
+
+    return payment
+
+
+# ==========================================================
+# FAILURE
+# ==========================================================
+
+@transaction.atomic
+def process_failed_payment(
+    *,
+    payment,
+    reason="",
+    provider_payload=None,
+):
+    """
+    Handles a failed payment.
+    """
+
+    if payment.status == PaymentStatus.FAILED:
+        return payment
+
+    mark_payment_failed(
+        payment,
+        reason=reason,
+        provider_payload=provider_payload,
+    )
+
+    invoice = payment.invoice
+
+    mark_invoice_failed(
+        invoice,
+        reason=reason,
+    )
+
+    if invoice.subscription:
+        suspend_subscription(
+            invoice.subscription,
+        )
+
+    logger.warning(
+        "billing.payment.failed",
+        extra={
+            "payment_id": str(payment.id),
+            "invoice_id": str(invoice.id),
+        },
+    )
+
+    return payment
+
+
+# ==========================================================
+# CANCEL
+# ==========================================================
+
+@transaction.atomic
+def cancel_merchant_subscription(
+    subscription,
+):
+    """
+    Cancels a merchant subscription.
+
+    Provider cancellation should already have
+    completed successfully.
+    """
+
+    cancel_subscription(
+        subscription,
+    )
+
+    logger.info(
+        "billing.subscription.cancelled",
+        extra={
+            "subscription_id": str(subscription.id),
+        },
+    )
+
+    return subscription
+
+@transaction.atomic
+def activate_provider_subscription(
+    *,
+    merchant,
+    subscription,
+):
+    """
+    Activates a merchant subscription after the billing
+    provider confirms the subscription.
     """
 
     provider = get_provider(
-        provider_name
+        subscription.provider,
     )
 
-    # ==========================================
-    # VERIFY WEBHOOK
-    # ==========================================
-    if not provider.verify_webhook(
-        request
-    ):
+    try:
+        verification = provider.verify_payment(
+            merchant=merchant,
+            reference=subscription.provider_subscription_id,
+        )
 
-        logger.warning(
-            "Invalid webhook signature",
+    except Exception:
+        logger.exception(
+            "billing.subscription.verification_failed",
             extra={
-                "provider": provider_name,
+                "merchant_id": str(merchant.id),
+                "provider": subscription.provider,
             },
         )
+        raise
 
-        return
+    if not verification.success:
+        raise PaymentVerificationError(
+            "Subscription verification failed."
+        )
 
-    # ==========================================
-    # PARSE PAYLOAD
-    # ==========================================
-    parsed = provider.parse_webhook(
-        payload
+    activate_subscription(
+        subscription=subscription,
+        provider_transaction_id=verification.transaction_id,
+        provider_payload=verification.payload,
+        provider_subscription_id=subscription.provider_subscription_id,
     )
+    
+    if subscription.status == SubscriptionStatus.ACTIVE:
+        merchant.is_billing_active = True
 
-    if parsed.get("status") == "ignored":
-        return
-
-    reference = parsed.get(
-        "reference"
-    )
-
-    if not reference:
-
-        logger.warning(
-            "Webhook missing reference",
-            extra={
-                "provider": provider_name,
-            },
+        merchant.save(
+            update_fields=[
+                "is_billing_active",
+                "updated_at",
+            ],
         )
 
-        return
-
-    # ==========================================
-    # LOCK INVOICE
-    # ==========================================
-    from apps.billing.invoices.selectors import (
-        get_invoice_by_reference,
-    )
-
-    invoice = get_invoice_by_reference(
-        reference
-    )
-
-    if not invoice:
-
-        logger.warning(
-            "Invoice not found",
-            extra={
-                "reference": reference,
-            },
-        )
-
-        return
-
-    # ==========================================
-    # SUCCESS
-    # ==========================================
-    if parsed["status"] == "success":
-
-        # Idempotency
-        if invoice.status == BillingStatus.PAID:
-            return
-
-        mark_invoice_paid(invoice)
-
-        # ------------------------
-        # AUTO REACTIVATE
-        # ------------------------
-        from apps.billing.dunning.services import (
-            reactivate_merchant,
-        )
-
-        reactivate_merchant(
-            invoice.merchant
-        )
-
-        logger.info(
-            "Billing payment successful",
-            extra={
-                "merchant_id": str(
-                    invoice.merchant_id
-                ),
-                "reference": reference,
-            },
-        )
-
-        return
-
-    # ==========================================
-    # FAILURE
-    # ==========================================
-    if parsed["status"] == "failed":
-
-        fail_invoice(
-            invoice=invoice,
-            reason=parsed.get("reason"),
-        )
-
-        logger.warning(
-            "Billing payment failed",
-            extra={
-                "merchant_id": str(
-                    invoice.merchant_id
-                ),
-                "reference": reference,
-                "reason": parsed.get(
-                    "reason"
-                ),
-            },
-        )
-
-
-# ==========================================
-# RETRY PAYMENT
-# ==========================================
-@transaction.atomic
-def retry_payment(
-    *,
-    reference,
-):
-    """
-    Creates retry payment session
-    """
-
-    record = (
-        get_retryable_billing_record(
-            reference
-        )
-    )
-
-    if not record:
-
-        raise ValueError(
-            "Billing record not retryable"
-        )
-
-    # ==========================================
-    # EXPIRE OLD INVOICE
-    # ==========================================
-    expire_invoice(record)
-
-    # ==========================================
-    # CREATE NEW INVOICE
-    # ==========================================
-    retry_invoice = create_invoice(
-        merchant=record.merchant,
-        amount=record.amount,
-        currency=record.currency,
-        email=record.email,
-        provider_name=record.provider,
-        metadata={
-            "retry_of": str(record.id),
-        },
-    )
-
-    retry_invoice.retry_count = (
-        record.retry_count + 1
-    )
-
-    retry_invoice.last_retry_at = (
-        record.updated_at
-    )
-
-    retry_invoice.save(
+    merchant.save(
         update_fields=[
-            "retry_count",
-            "last_retry_at",
-        ]
+            "is_billing_active",
+            "updated_at",
+        ],
     )
 
     logger.info(
-        "Billing retry session created",
+        "billing.subscription.activated",
         extra={
-            "merchant_id": str(
-                record.merchant_id
-            ),
-            "old_reference": reference,
-            "new_reference": (
-                retry_invoice.provider_reference
-            ),
+            "merchant_id": str(merchant.id),
+            "subscription_id": str(subscription.id),
         },
     )
 
-    return {
-        "checkout_url": (
-            retry_invoice.payment_link
-        ),
-        "reference": (
-            retry_invoice.provider_reference
-        ),
-    }
+    return subscription

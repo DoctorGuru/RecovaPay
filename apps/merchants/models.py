@@ -5,7 +5,7 @@ import uuid
 
 class BillingType(models.TextChoices):
     SUBSCRIPTION = "subscription"
-    USAGE = "usage"
+   
 
 class Merchant(models.Model):
     """

@@ -1,12 +1,28 @@
 from django.urls import path
-from apps.shopify_integration.views_webhooks import (
-    shopify_payment_failed_webhook,
-    shopify_payment_success_webhook,
-    shopify_orders_webhook,
+
+from apps.shopify_integration.views_oauth import (
+    install,
+    callback,
 )
 
+from apps.shopify_integration.views_webhooks import (
+    shopify_webhook,
+)
+from .views_billing import (
+    ShopifyBillingConfirmView,
+)
 urlpatterns = [
-    path("webhooks/payment-failed/", shopify_payment_failed_webhook,),
-    path("webhooks/payment-success/", shopify_payment_success_webhook,),
-    path("webhooks/orders/", shopify_orders_webhook),
+
+    # OAuth
+
+    path("install/", install, name="shopify-install",),
+    path("callback/", callback, name="shopify-callback",),
+
+    # Unified webhook endpoint
+    path("webhooks/", shopify_webhook, name="shopify-webhook",),
+    path(
+    "billing/confirm/",
+    ShopifyBillingConfirmView.as_view(),
+    name="shopify-billing-confirm",
+),
 ]

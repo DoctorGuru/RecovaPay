@@ -1,105 +1,331 @@
-from apps.shopify_integration.clients import ShopifyClient
+import logging
+
+from django.utils.dateparse import parse_datetime
+
+from apps.billing.models import (
+    BillingProvider,
+   
+)
+
+from apps.shopify_integration.clients import (
+    ShopifyAPIError,
+    ShopifyClient,
+)
+
+logger = logging.getLogger(__name__)
 
 
-def create_usage_charge(merchant, amount):
+# ==========================================================
+# GRAPHQL
+# ==========================================================
 
-    client = ShopifyClient(
-        shop_domain=merchant.shop_domain,
-        access_token=merchant.access_token,
-    )
+CREATE_SUBSCRIPTION_MUTATION = """
+mutation AppSubscriptionCreate(
+    $name: String!,
+    $returnUrl: URL!,
+    $lineItems: [AppSubscriptionLineItemInput!]!
+) {
 
-    mutation = """
-    mutation AppUsageRecordCreate($lineItemId: ID!, $price: MoneyInput!) {
-      appUsageRecordCreate(
-        subscriptionLineItemId: $lineItemId
-        price: $price
-        description: "Recovered revenue fees"
-      ) {
-        appUsageRecord { id }
-        userErrors { message }
+  appSubscriptionCreate(
+    name: $name,
+    returnUrl: $returnUrl,
+    lineItems: $lineItems
+  ) {
+
+    appSubscription {
+      id
+      name
+      status
+
+      createdAt
+
+      currentPeriodEnd
+
+      lineItems {
+        id
       }
     }
+
+    confirmationUrl
+
+    userErrors {
+      field
+      message
+    }
+  }
+
+}
+"""
+
+
+GET_SUBSCRIPTION_QUERY = """
+query GetAppSubscription($id: ID!) {
+
+  node(id: $id) {
+
+    ... on AppSubscription {
+
+      id
+
+      name
+
+      status
+
+      createdAt
+
+      currentPeriodEnd
+
+      lineItems {
+        id
+      }
+
+    }
+
+  }
+
+}
+"""
+
+
+CANCEL_SUBSCRIPTION_MUTATION = """
+mutation CancelSubscription($id: ID!) {
+
+  appSubscriptionCancel(
+    id: $id
+  ) {
+
+    appSubscription {
+      id
+      status
+    }
+
+    userErrors {
+      field
+      message
+    }
+
+  }
+
+}
+"""
+# ==========================================================
+# HELPERS
+# ==========================================================
+
+def _client(merchant) -> ShopifyClient:
     """
+    Returns an authenticated Shopify client.
+    """
+
+    store = merchant.shopify_store
+
+    return ShopifyClient(
+        shop_domain=store.shop_domain,
+        access_token=store.access_token,
+    )
+
+
+def _raise_user_errors(result):
+    """
+    Raise a ShopifyAPIError if Shopify returned user errors.
+    """
+
+    errors = result.get("userErrors", [])
+
+    if errors:
+        raise ShopifyAPIError(errors)
+
+
+def _parse_period_end(subscription_data):
+    """
+    Converts Shopify ISO datetime into a timezone-aware datetime.
+    """
+
+    value = subscription_data.get(
+        "currentPeriodEnd"
+    )
+
+    if not value:
+        return None
+
+    return parse_datetime(value)
+
+
+def _subscription_active(subscription_data) -> bool:
+    """
+    Returns True when Shopify reports the subscription as active.
+    """
+
+    return (
+        subscription_data["status"]
+        == "ACTIVE"
+    )
+
+# ==========================================================
+# CREATE SUBSCRIPTION
+# ==========================================================
+
+def create_app_subscription(
+    *,
+    merchant,
+    plan,
+    provider_config,
+    return_url,
+):
+    """
+    Creates a Shopify App Subscription.
+
+    Returns Shopify's subscription object together with the
+    merchant approval URL.
+    """
+
+    client = _client(merchant)
+
+    variables = {
+        "name": plan.name,
+        "returnUrl": return_url,
+        "lineItems": [
+            {
+                "plan": {
+                    "appRecurringPricingDetails": {
+                        "price": {
+                            "amount": float(provider_config.amount),
+                            "currencyCode": provider_config.currency,
+                        },
+                        "interval": provider_config.interval.upper(),
+                    }
+                }
+            }
+        ],
+    }
+
+    logger.info(
+        "shopify.subscription.create.started",
+        extra={
+            "merchant_id": str(merchant.id),
+            "plan_id": str(plan.id),
+            "provider": BillingProvider.SHOPIFY,
+        },
+    )
 
     data = client.graphql(
-        query=mutation,
-        variables={
-            "lineItemId": merchant.usage_line_item_id,
-            "price": {
-                "amount": str(amount),
-                "currencyCode": "USD",
-            },
-        },
+        query=CREATE_SUBSCRIPTION_MUTATION,
+        variables=variables,
     )
 
-    result = data["appUsageRecordCreate"]
+    result = data["appSubscriptionCreate"]
 
-    if result["userErrors"]:
-        raise Exception(result["userErrors"])
+    _raise_user_errors(result)
 
-    return result["appUsageRecord"]["id"]
+    subscription = result["appSubscription"]
 
-import requests
-from django.conf import settings
-
-
-def create_recurring_charge(*, merchant, plan):
-    """
-    Creates a Shopify recurring charge and returns confirmation URL.
-    """
-
-    payload = {
-        "recurring_application_charge": {
-            "name": plan.name,
-            "price": float(plan.monthly_price),
-            "return_url": f"{settings.SHOPIFY_APP_URL}/billing/confirm/",
-            "test": settings.SHOPIFY_TEST_MODE,  # True in dev
-        }
-    }
-
-    response = requests.post(
-        f"https://{merchant.shop_domain}/admin/api/{settings.SHOPIFY_API_VERSION}/recurring_application_charges.json",
-        json=payload,
-        headers={
-            "X-Shopify-Access-Token": merchant.access_token,
+    logger.info(
+        "shopify.subscription.create.completed",
+        extra={
+            "merchant_id": str(merchant.id),
+            "subscription_id": subscription["id"],
+            "status": subscription["status"],
         },
-        timeout=10,
     )
-
-    response.raise_for_status()
-
-    data = response.json()["recurring_application_charge"]
 
     return {
-        "confirmation_url": data["confirmation_url"],
-        "charge_id": data["id"],
+        "subscription": subscription,
+        "confirmation_url": result["confirmationUrl"],
     }
 
-def activate_recurring_charge(*, merchant, charge_id):
+# ==========================================================
+# GET SUBSCRIPTION
+# ==========================================================
+
+def get_app_subscription(
+    *,
+    merchant,
+    subscription_id,
+):
     """
-    Confirms charge is accepted and activates subscription.
+    Retrieve the latest state of an App Subscription
+    from Shopify.
     """
 
-    response = requests.get(
-        f"https://{merchant.shop_domain}/admin/api/{settings.SHOPIFY_API_VERSION}/recurring_application_charges/{charge_id}.json",
-        headers={
-            "X-Shopify-Access-Token": merchant.access_token,
+    client = _client(merchant)
+
+    logger.info(
+        "shopify.subscription.retrieve.started",
+        extra={
+            "merchant_id": str(merchant.id),
+            "subscription_id": subscription_id,
         },
-        timeout=10,
     )
 
-    response.raise_for_status()
+    data = client.graphql(
+        query=GET_SUBSCRIPTION_QUERY,
+        variables={
+            "id": subscription_id,
+        },
+    )
 
-    charge = response.json()["recurring_application_charge"]
+    subscription = data.get("node")
 
-    if charge["status"] != "active":
-        return False
+    if subscription is None:
+        raise ShopifyAPIError(
+            f"Subscription '{subscription_id}' does not exist."
+        )
 
-    merchant.shopify_recurring_charge_id = charge_id
-    merchant.subscription_active = True
-    merchant.save(update_fields=[
-        "shopify_recurring_charge_id",
-        "subscription_active",
-    ])
+    logger.info(
+        "shopify.subscription.retrieve.completed",
+        extra={
+            "merchant_id": str(merchant.id),
+            "subscription_id": subscription["id"],
+            "status": subscription["status"],
+        },
+    )
 
-    return True
+    return subscription
+
+
+# ==========================================================
+# CANCEL SUBSCRIPTION
+# ==========================================================
+
+def cancel_app_subscription(
+    *,
+    merchant,
+    provider_subscription_id,
+):
+    """
+    Cancel an existing Shopify App Subscription.
+    """
+
+    client = _client(merchant)
+
+    logger.info(
+        "shopify.subscription.cancel.started",
+        extra={
+            "merchant_id": str(merchant.id),
+            "subscription_id": provider_subscription_id,
+        },
+    )
+
+    data = client.graphql(
+        query=CANCEL_SUBSCRIPTION_MUTATION,
+        variables={
+            "id": provider_subscription_id,
+        },
+    )
+
+    result = data["appSubscriptionCancel"]
+
+    _raise_user_errors(result)
+
+    subscription = result["appSubscription"]
+
+    logger.info(
+        "shopify.subscription.cancel.completed",
+        extra={
+            "merchant_id": str(merchant.id),
+            "subscription_id": subscription["id"],
+            "status": subscription["status"],
+        },
+    )
+
+    return subscription

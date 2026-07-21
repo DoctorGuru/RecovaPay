@@ -1,19 +1,68 @@
 from django.db.models import Count
 
-from apps.messaging.models import MessageLog, MessageStatus
-from apps.analytics.models import RecoveryOutcome
+from apps.messaging.models import (
+    MessageLog,
+    MessageStatus,
+)
+
+from apps.analytics.models import (
+    RecoveryOutcome,
+)
+
+
+# ------------------------
+# BAYESIAN CONFIG
+# ------------------------
+
+PRIOR_SUCCESS_RATE = 0.10
+PRIOR_WEIGHT = 20
+
+
+def _bayesian_rate(
+    successes: int,
+    total: int,
+):
+    """
+    Bayesian-smoothed conversion rate.
+
+    Prevents tiny samples from
+    dominating decision making.
+    """
+
+    numerator = (
+        successes
+        + (PRIOR_SUCCESS_RATE * PRIOR_WEIGHT)
+    )
+
+    denominator = (
+        total
+        + PRIOR_WEIGHT
+    )
+
+    return numerator / denominator
 
 
 # ------------------------
 # CHANNEL PERFORMANCE
 # ------------------------
-def get_channel_success_rate(merchant_id):
+
+def get_channel_success_rate(
+    merchant_id,
+):
     """
-    Conversion rate per channel:
-    (recoveries attributed to channel) / (messages sent via channel)
+    Bayesian channel conversion rates.
+
+    Returns:
+
+    {
+        "email": {
+            "score": 0.14,
+            "successes": 45,
+            "total": 300,
+        }
+    }
     """
 
-    # Total messages sent per channel
     sent_data = (
         MessageLog.objects
         .filter(
@@ -24,35 +73,54 @@ def get_channel_success_rate(merchant_id):
         .annotate(total=Count("id"))
     )
 
-    # Successful recoveries per channel (true attribution)
     success_data = (
         RecoveryOutcome.objects
-        .filter(merchant_id=merchant_id)
+        .filter(
+            merchant_id=merchant_id
+        )
         .values("channel")
         .annotate(success=Count("id"))
     )
 
-    success_map = {row["channel"]: row["success"] for row in success_data}
+    success_map = {
+        row["channel"]: row["success"]
+        for row in success_data
+    }
 
     result = {}
 
     for row in sent_data:
+
         channel = row["channel"]
         total = row["total"]
-        success = success_map.get(channel, 0)
 
-        result[channel] = success / total if total > 0 else 0
+        success = success_map.get(
+            channel,
+            0,
+        )
+
+        score = _bayesian_rate(
+            success,
+            total,
+        )
+
+        result[channel] = {
+            "score": score,
+            "successes": success,
+            "total": total,
+        }
 
     return result
-
 
 # ------------------------
 # TEMPLATE PERFORMANCE
 # ------------------------
-def get_template_success_rate(merchant_id):
+
+def get_template_success_rate(
+    merchant_id,
+):
     """
-    Conversion rate per template:
-    (recoveries attributed to template) / (messages sent using template)
+    Bayesian template conversion rates.
     """
 
     sent_data = (
@@ -67,20 +135,39 @@ def get_template_success_rate(merchant_id):
 
     success_data = (
         RecoveryOutcome.objects
-        .filter(merchant_id=merchant_id)
+        .filter(
+            merchant_id=merchant_id
+        )
         .values("template")
         .annotate(success=Count("id"))
     )
 
-    success_map = {row["template"]: row["success"] for row in success_data}
+    success_map = {
+        row["template"]: row["success"]
+        for row in success_data
+    }
 
     result = {}
 
     for row in sent_data:
+
         template = row["template"]
         total = row["total"]
-        success = success_map.get(template, 0)
 
-        result[template] = success / total if total > 0 else 0
+        success = success_map.get(
+            template,
+            0,
+        )
+
+        score = _bayesian_rate(
+            success,
+            total,
+        )
+
+        result[template] = {
+            "score": score,
+            "successes": success,
+            "total": total,
+        }
 
     return result

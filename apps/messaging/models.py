@@ -32,13 +32,32 @@ class MessageLog(models.Model):
 
     provider = models.CharField(max_length=50, null=True, blank=True)
     provider_message_id = models.CharField(max_length=255, null=True, blank=True)
-
+    attempt_number = models.IntegerField(default=1,db_index=True,)
     error = models.TextField(null=True, blank=True)
 
     created_at = models.DateTimeField(auto_now_add=True)
     sent_at = models.DateTimeField(null=True, blank=True)
+    local_send_hour = models.IntegerField(null=True,blank=True,)
+
+    local_send_weekday = models.IntegerField(null=True,blank=True,)
 
     class Meta:
         indexes = [
-            models.Index(fields=["merchant_id", "recovery_id"]),
+            models.Index(
+                fields=[
+                    "merchant_id",
+                    "recovery_id",
+                ]
+            ),
+        ]
+
+        constraints = [
+            models.UniqueConstraint(
+                fields=[
+                    "recovery_id",
+                    "attempt_number",
+                    "channel",
+                ],
+                name="uniq_recovery_attempt_channel",
+            ),
         ]

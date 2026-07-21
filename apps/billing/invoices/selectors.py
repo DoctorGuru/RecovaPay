@@ -1,115 +1,171 @@
-from django.utils import timezone
+from django.db.models import QuerySet
 
 from apps.billing.models import (
-    BillingRecord,
-    BillingStatus,
+    Invoice,
+    InvoiceStatus,
 )
 
 
-# ==========================================
-# GET MERCHANT INVOICES
-# ==========================================
+# ==========================================================
+# BASE QUERYSET
+# ==========================================================
+
+INVOICE_QS = (
+    Invoice.objects
+    .select_related(
+        "merchant",
+        "subscription",
+        "subscription__plan",
+    )
+)
+
+
+# ==========================================================
+# SINGLE INVOICE
+# ==========================================================
+
+def get_invoice(
+    invoice_id,
+) -> Invoice | None:
+    """
+    Returns an invoice by ID.
+    """
+
+    return INVOICE_QS.filter(
+        id=invoice_id,
+    ).first()
+
+def get_invoice_for_merchant(
+    invoice_id,
+    merchant,
+) -> Invoice | None:
+    """
+    Returns an invoice only if it belongs to the merchant.
+    """
+
+    return INVOICE_QS.filter(
+        id=invoice_id,
+        merchant=merchant,
+    ).first()
+
+def get_invoice_by_number(
+    invoice_number,
+) -> Invoice | None:
+    """
+    Returns an invoice by invoice number.
+    """
+
+    return INVOICE_QS.filter(
+        invoice_number=invoice_number,
+    ).first()
+
+
+def get_latest_invoice(
+    merchant,
+) -> Invoice | None:
+    """
+    Returns the merchant's most recent invoice.
+    """
+
+    return (
+        INVOICE_QS.filter(
+            merchant=merchant,
+        )
+        .order_by("-created_at")
+        .first()
+    )
+
+
+def get_open_invoice(
+    merchant,
+) -> Invoice | None:
+    """
+    Returns the merchant's oldest open invoice.
+    """
+
+    return (
+        INVOICE_QS.filter(
+            merchant=merchant,
+            status=InvoiceStatus.OPEN,
+        )
+        .order_by("due_at")
+        .first()
+    )
+
+
+# ==========================================================
+# COLLECTIONS
+# ==========================================================
+
 def get_merchant_invoices(
     merchant,
-):
+) -> QuerySet[Invoice]:
     """
-    Returns merchant invoices newest first
+    Returns every invoice belonging to a merchant.
     """
 
     return (
-        BillingRecord.objects
-        .filter(
+        INVOICE_QS.filter(
             merchant=merchant,
         )
         .order_by("-created_at")
     )
 
 
-# ==========================================
-# GET OPEN INVOICES
-# ==========================================
-def get_open_invoices(
+def get_outstanding_invoices(
     merchant,
-):
+) -> QuerySet[Invoice]:
     """
-    Pending or failed invoices
+    Returns invoices that still require payment.
     """
 
     return (
-        BillingRecord.objects
-        .filter(
+        INVOICE_QS.filter(
             merchant=merchant,
             status__in=[
-                BillingStatus.PENDING,
-                BillingStatus.FAILED,
+                InvoiceStatus.OPEN,
+                InvoiceStatus.FAILED,
             ],
         )
-        .order_by("-created_at")
+        .order_by("due_at")
     )
 
 
-# ==========================================
-# GET OVERDUE INVOICES
-# ==========================================
-def get_overdue_invoices():
-    """
-    System-wide overdue invoices
-    """
-
-    now = timezone.now()
-
-    return (
-        BillingRecord.objects
-        .filter(
-            status=BillingStatus.FAILED,
-            expires_at__lt=now,
-        )
-    )
-
-
-# ==========================================
-# GET UNPAID TOTAL
-# ==========================================
-def get_unpaid_total(
+def get_paid_invoices(
     merchant,
-):
+) -> QuerySet[Invoice]:
     """
-    Total unpaid invoice amount
-    """
-
-    invoices = (
-        BillingRecord.objects
-        .filter(
-            merchant=merchant,
-            status__in=[
-                BillingStatus.PENDING,
-                BillingStatus.FAILED,
-            ],
-        )
-    )
-
-    total = sum(
-        invoice.amount
-        for invoice in invoices
-    )
-
-    return total
-
-
-# ==========================================
-# GET INVOICE BY REFERENCE
-# ==========================================
-def get_invoice_by_reference(
-    reference,
-):
-    """
-    Fetch invoice safely
+    Returns paid invoices.
     """
 
     return (
-        BillingRecord.objects
-        .filter(
-            provider_reference=reference,
+        INVOICE_QS.filter(
+            merchant=merchant,
+            status=InvoiceStatus.PAID,
         )
-        .first()
+        .order_by("-paid_at")
+    )
+
+
+def get_failed_invoices() -> QuerySet[Invoice]:
+    """
+    Returns all failed invoices.
+    Useful for dunning jobs.
+    """
+
+    return INVOICE_QS.filter(
+        status=InvoiceStatus.FAILED,
+    )
+
+def get_due_invoices() -> QuerySet[Invoice]:
+    """
+    Returns invoices that are due for collection.
+    Useful for scheduled billing jobs.
+    """
+
+    return (
+        INVOICE_QS.filter(
+            status=InvoiceStatus.OPEN,
+        )
+        .order_by("due_at")
     )

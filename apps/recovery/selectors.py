@@ -1,5 +1,9 @@
 from apps.recovery.links.models import RecoveryLink
 from apps.payments.models import Payment
+from apps.recovery.models import Recovery
+
+from django.db.models import Count
+
 
 
 def get_link_stats(recovery_id: int):
@@ -9,13 +13,17 @@ def get_link_stats(recovery_id: int):
 
     links = RecoveryLink.objects.filter(
         recovery_id=recovery_id
+    ).annotate(
+        calculate_count=Count("clicks")
     )
 
-    total_clicks = sum(link.clicks for link in links)
+    total_clicks = sum(
+        link.calculate_count for link in links
+    )
 
     return {
-        "clicks": total_clicks,
-        "has_click": total_clicks > 0,
+        "total_links": links.count(),
+        "total_clicks": total_clicks,
     }
 
 
@@ -46,3 +54,21 @@ def get_contact_channels(order_id: str):
         "email": payment.email,
         "phone": payment.phone,
     }
+
+
+def get_active_recovery(
+    *,
+    external_payment_id,
+    merchant_id,
+):
+    return (
+        Recovery.objects.filter(
+            external_payment_id=external_payment_id,
+            merchant_id=merchant_id,
+            status__in=[
+                "pending",
+                "active",
+            ],
+        )
+        .first()
+    )

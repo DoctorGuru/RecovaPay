@@ -1,14 +1,23 @@
-from .paystack import PaystackProvider
+from apps.billing.providers.exceptions import BillingProviderError
+
+from apps.billing.models import BillingProvider
+from apps.billing.providers.shopify import ShopifyBillingProvider
+
+
 
 PROVIDERS = {
-    "paystack": PaystackProvider(),
+    BillingProvider.SHOPIFY: ShopifyBillingProvider(),
 }
 
 
-def get_provider(name: str):
-    provider = PROVIDERS.get(name)
+def get_provider(provider_name: str):
+    """
+    Returns a billing provider implementation.
+    """
 
-    if not provider:
-        raise ValueError(f"Unsupported provider: {name}")
-
-    return provider
+    try:
+        return PROVIDERS[provider_name.lower()]
+    except KeyError as exc:
+        raise BillingProviderError(
+            f"Unsupported billing provider: {provider_name}"
+        ) from exc

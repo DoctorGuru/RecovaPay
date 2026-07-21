@@ -29,9 +29,9 @@ class UserManager(BaseUserManager):
 
 class User(AbstractBaseUser, PermissionsMixin):
     ROLE_CHOICES = (
-        ('customer', 'Customer'),
+        ('owner', 'Owner'),
         ('admin', 'Admin'),
-        ('agent', 'Agent'),
+        ('member', 'Member'),
     )
 
     email = models.EmailField(unique=True, max_length=255, db_index=True)
@@ -45,6 +45,7 @@ class User(AbstractBaseUser, PermissionsMixin):
     date_joined = models.DateTimeField(default=timezone.now)
     updated_at = models.DateTimeField(auto_now=True)
 
+    merchant = models.ForeignKey("merchants.Merchant", on_delete=models.CASCADE, null=True, blank=True, related_name="users",)
     role = models.CharField(max_length=20, choices=ROLE_CHOICES, default='customer')
 
     # Optional but highly recommended for Shopify SaaS

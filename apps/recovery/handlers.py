@@ -12,6 +12,7 @@ def handle_payment_failed(event):
         amount=payload["amount"],
         currency=payload["currency"],
 
+        source_name=payload.get("source_name","unknown",),
         email=payload.get("email"),
         phone=payload.get("phone"),
         

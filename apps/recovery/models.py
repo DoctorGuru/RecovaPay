@@ -1,5 +1,5 @@
 from django.db import models
-
+import uuid
 
 class RecoveryStatus(models.TextChoices):
     PENDING = "pending"
@@ -9,6 +9,8 @@ class RecoveryStatus(models.TextChoices):
 
 
 class Recovery(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False,)
+    source_name = models.CharField(max_length=50,db_index=True,default="unknown",)
     merchant = models.ForeignKey("merchants.Merchant", on_delete=models.CASCADE, related_name="recoveries",)
     order_id = models.CharField(max_length=255)
 
@@ -31,6 +33,7 @@ class Recovery(models.Model):
     last_attempt_at = models.DateTimeField(null=True, blank=True)
     next_attempt_at = models.DateTimeField(null=True, blank=True)
 
+    amount_recovered = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True,)
     recovered_at = models.DateTimeField(null=True, blank=True)
     external_payment_id = models.CharField(max_length=255, unique=True)
 
@@ -55,11 +58,9 @@ class Recovery(models.Model):
 
 
 class RecoveryAttempt(models.Model):
-    recovery = models.ForeignKey(
-        Recovery,
-        on_delete=models.CASCADE,
-        related_name="attempts",
-    )
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False,)
+    recovery = models.ForeignKey(Recovery, on_delete=models.CASCADE, related_name="attempts",)
 
     attempt_number = models.IntegerField()
 
@@ -79,6 +80,7 @@ class RecoveryAttempt(models.Model):
 
 
 class BanditConfig(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4,editable=False,)
     merchant = models.OneToOneField("merchants.Merchant", on_delete=models.CASCADE, 
     related_name="bandit_config",)
     

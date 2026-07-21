@@ -1,93 +1,129 @@
 from datetime import timedelta
 from decimal import Decimal
-from django.utils import timezone
+
 import pytz
 
-from apps.recovery.selectors import get_link_stats, get_contact_channels
+from django.utils import timezone
+
+from apps.recovery.context_builder import (
+    build_recovery_context,
+)
+
 from apps.recovery.bandit import (
-    choose_template_bandit,
     choose_channel_bandit,
+    choose_template_bandit,
+)
+
+from apps.recovery.intelligence.failure_classifier import (
+    classify_failure,
 )
 
 
-START_HOUR = 8   # 8 AM
-END_HOUR = 21    # 9 PM
+START_HOUR = 8
+END_HOUR = 21
 
 
-# ------------------------
-# TIMEZONE HANDLING
-# ------------------------
 def get_local_time(merchant):
+
     try:
-        tz = pytz.timezone(merchant.timezone or "UTC")
+        tz = pytz.timezone(
+            merchant.timezone or "UTC"
+        )
     except Exception:
         tz = pytz.UTC
+
     return timezone.now().astimezone(tz)
 
 
-def adjust_delay_to_business_hours(base_delay, merchant):
-    """
-    Ensures final send time falls within business hours
-    """
-    now_local = get_local_time(merchant)
-    target_time = now_local + base_delay
+def adjust_delay_to_business_hours(
+    base_delay,
+    merchant,
+):
 
-    # Before business hours → move to same day START_HOUR
+    now_local = get_local_time(
+        merchant
+    )
+
+    target_time = (
+        now_local + base_delay
+    )
+
     if target_time.hour < START_HOUR:
-        adjusted_time = target_time.replace(
-            hour=START_HOUR, minute=0, second=0, microsecond=0
-        )
-        return adjusted_time - now_local
 
-    # After business hours → move to next day START_HOUR
-    if target_time.hour >= END_HOUR:
-        next_day = target_time + timedelta(days=1)
-        adjusted_time = next_day.replace(
-            hour=START_HOUR, minute=0, second=0, microsecond=0
+        adjusted = target_time.replace(
+            hour=START_HOUR,
+            minute=0,
+            second=0,
+            microsecond=0,
         )
-        return adjusted_time - now_local
+
+        return adjusted - now_local
+
+    if target_time.hour >= END_HOUR:
+
+        adjusted = (
+            target_time
+            + timedelta(days=1)
+        ).replace(
+            hour=START_HOUR,
+            minute=0,
+            second=0,
+            microsecond=0,
+        )
+
+        return adjusted - now_local
 
     return base_delay
 
 
-# ------------------------
-# MAIN STRATEGY
-# ------------------------
 def build_strategy(recovery):
-    attempt = recovery.attempt_count or 0
-    amount = recovery.amount or Decimal("0.00")
-    reason = recovery.failure_reason or ""
-    merchant = recovery.merchant
 
-    stats = get_link_stats(recovery.id) or {}
-    contacts = get_contact_channels(recovery.order_id) or {}
+    context = build_recovery_context(
+        recovery
+    )
 
-    # ------------------------
-    # CHANNEL AVAILABILITY
-    # ------------------------
+    contacts = (
+        context.metadata.get(
+            "contact_channels",
+            {},
+        )
+    )
+
     available_channels = []
 
     if contacts.get("has_phone"):
-        available_channels.append("whatsapp")
+        available_channels.append(
+            "whatsapp"
+        )
 
     if contacts.get("has_email"):
-        available_channels.append("email")
+        available_channels.append(
+            "email"
+        )
 
     if not available_channels:
-        return {"should_retry": False}
+        return {
+            "should_retry": False,
+        }
 
-    # ------------------------
-    # HIGH VALUE LOGIC
-    # ------------------------
-    high_value = amount > Decimal("100")
+    # -------------------------
+    # FAILURE CLASSIFICATION
+    # -------------------------
 
-    # ------------------------
-    # CLICK-BASED BEHAVIOR
-    # ------------------------
-    if stats.get("has_click"):
-        channel = (
+    failure_type = classify_failure(
+        context.failure_reason
+    )
+
+    # -------------------------
+    # CLICK INTENT
+    # -------------------------
+
+    if context.has_click:
+
+        preferred = (
             "whatsapp"
-            if "whatsapp" in available_channels
+            if "whatsapp"
+            in available_channels
             else available_channels[0]
         )
 
@@ -95,80 +131,106 @@ def build_strategy(recovery):
             "should_retry": True,
             "delay": adjust_delay_to_business_hours(
                 timedelta(hours=2),
-                merchant,
+                recovery.merchant,
             ),
-            "channel": channel,
+            "channel": preferred,
             "template": "urgent_retry_v1",
         }
 
-    # ------------------------
-    # FAILURE REASON LOGIC
-    # ------------------------
-    if reason == "insufficient_funds":
-        base_delay = timedelta(hours=24)
-        templates = ["insufficient_funds_v1", "insufficient_funds_v2"]
+    # -------------------------
+    # FAILURE STRATEGY
+    # -------------------------
 
-    elif reason == "expired_card":
-        return {"should_retry": False}
+    if failure_type == "expired_card":
+
+        return {
+            "should_retry": False,
+        }
+
+    elif failure_type == "insufficient_funds":
+
+        base_delay = timedelta(
+            hours=24
+        )
+
+        templates = [
+            "insufficient_funds_v1",
+            "insufficient_funds_v2",
+        ]
+
+    elif failure_type == "soft_decline":
+
+        base_delay = timedelta(
+            hours=6
+        )
+
+        templates = [
+            "generic_v1",
+            "generic_v2",
+        ]
 
     else:
-        base_delay = timedelta(hours=6)
-        templates = ["generic_v1", "generic_v2"]
 
-    # ------------------------
+        base_delay = timedelta(
+            hours=12
+        )
+
+        templates = [
+            "generic_v1",
+            "generic_v2",
+        ]
+
+    # -------------------------
     # TEMPLATE SELECTION
-    # ------------------------
-    template = choose_template_bandit(
-        merchant,
-        recovery.id,
-        templates,
+    # -------------------------
+
+    template = (
+        choose_template_bandit(
+            merchant=recovery.merchant,
+            recovery_id=recovery.id,
+            candidates=templates,
+        )
     )
 
-    # ------------------------
+    # -------------------------
     # CHANNEL SELECTION
-    # ------------------------
-    if attempt == 0:
-        channel = choose_channel_bandit(
-            merchant,
-            available_channels,
+    # -------------------------
+
+    channel = (
+        choose_channel_bandit(
+            merchant=recovery.merchant,
+            candidates=available_channels,
         )
-
-    elif attempt == 1:
-        if len(available_channels) > 1:
-            best_channel = choose_channel_bandit(
-                merchant,
-                available_channels,
-            )
-
-            channel = next(
-                (ch for ch in available_channels if ch != best_channel),
-                best_channel,
-            )
-        else:
-            channel = available_channels[0]
-
-    else:
-        channel = choose_channel_bandit(
-            merchant,
-            available_channels,
-        )
-
-    # ------------------------
-    # TIME ADJUSTMENT
-    # ------------------------
-    delay = adjust_delay_to_business_hours(
-        base_delay,
-        merchant,
     )
 
-    # ------------------------
-    # HIGH VALUE BOOST
-    # ------------------------
-    if high_value:
-        delay = timedelta(seconds=delay.total_seconds() / 2)
+    # -------------------------
+    # HIGH VALUE
+    # -------------------------
 
-        if "whatsapp" in available_channels:
+    if context.amount >= Decimal(
+        "500.00"
+    ):
+
+        base_delay = timedelta(
+            seconds=max(
+                1800,
+                base_delay.total_seconds()
+                / 2,
+            )
+        )
+
+        if (
+            "whatsapp"
+            in available_channels
+        ):
             channel = "whatsapp"
+
+    delay = (
+        adjust_delay_to_business_hours(
+            base_delay,
+            recovery.merchant,
+        )
+    )
 
     return {
         "should_retry": True,

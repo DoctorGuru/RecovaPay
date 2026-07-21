@@ -1,35 +1,120 @@
+# apps/recovery/bandit.py
+
+import math
 import random
 
+from apps.analytics.models import RecoveryOutcome
 from apps.analytics.selectors_performance import (
     get_channel_success_rate,
     get_template_success_rate,
 )
-from apps.recovery.models import BanditConfig, Recovery
-from apps.analytics.models import RecoveryOutcome
+
+from apps.recovery.models import (
+    BanditConfig,
+    Recovery,
+)
 
 
-DEFAULT_EPSILON = 0.2
-MIN_SIGNAL_THRESHOLD = 0.01
+DEFAULT_EPSILON = 0.20
 
+MIN_OBSERVATIONS = 20
+
+
+# ---------------------------------------------------
+# EXPLORATION
+# ---------------------------------------------------
 
 def _get_epsilon(merchant):
-    config = BanditConfig.objects.filter(
-        merchant=merchant
-    ).only("exploration_rate").first()
 
-    return config.exploration_rate if config else DEFAULT_EPSILON
+    config = (
+        BanditConfig.objects
+        .filter(
+            merchant=merchant
+        )
+        .only("exploration_rate")
+        .first()
+    )
+
+    base = (
+        config.exploration_rate
+        if config
+        else DEFAULT_EPSILON
+    )
+
+    total_outcomes = (
+        RecoveryOutcome.objects
+        .filter(
+            merchant_id=merchant.id
+        )
+        .count()
+    )
+
+    if total_outcomes <= 0:
+        return base
+
+    return max(
+        0.05,
+        base / math.sqrt(total_outcomes),
+    )
 
 
-# ------------------------
+# ---------------------------------------------------
+# CONFIDENCE
+# ---------------------------------------------------
+
+def _confidence_weight(total):
+
+    if total <= 0:
+        return 0.0
+
+    return min(
+        total / MIN_OBSERVATIONS,
+        1.0,
+    )
+
+
+# ---------------------------------------------------
+# SCORING
+# ---------------------------------------------------
+
+def _score(metric):
+
+    rate = metric["rate"]
+
+    revenue = metric["revenue"]
+
+    total = metric["total"]
+
+    confidence = _confidence_weight(
+        total
+    )
+
+    revenue_score = min(
+        revenue / 10000,
+        1.0,
+    )
+
+    return (
+        (rate * 0.7)
+        +
+        (revenue_score * 0.3)
+    ) * confidence
+
+
+# ---------------------------------------------------
 # TEMPLATE BANDIT
-# ------------------------
-def choose_template_bandit(merchant, recovery_id, candidates):
-    """
-    ε-greedy + fatigue-aware template selection
-    """
+# ---------------------------------------------------
+
+def choose_template_bandit(
+    merchant,
+    recovery_id,
+    candidates,
+):
 
     if not candidates:
-        raise ValueError("No template candidates provided")
+        raise ValueError(
+            "No template candidates provided"
+        )
 
     recovery = (
         Recovery.objects
@@ -38,106 +123,146 @@ def choose_template_bandit(merchant, recovery_id, candidates):
         .first()
     )
 
-    used = set(recovery.used_templates or [])
+    used = set(
+        recovery.used_templates or []
+    )
 
-    # ------------------------
-    # FILTER USED TEMPLATES
-    # ------------------------
-    available = [t for t in candidates if t not in used]
+    available = [
+        t
+        for t in candidates
+        if t not in used
+    ]
 
-    # reset if exhausted
     if not available:
         available = candidates
         used = set()
 
-    epsilon = _get_epsilon(merchant)
+    epsilon = _get_epsilon(
+        merchant
+    )
 
-    # ------------------------
-    # EXPLORE
-    # ------------------------
     if random.random() < epsilon:
-        chosen = random.choice(available)
 
-    # ------------------------
-    # EXPLOIT
-    # ------------------------
-    else:
-        rates = get_template_success_rate(merchant.id)
-
-        scored = [
-            (t, rates.get(t, 0))
-            for t in available
-        ]
-
-        best_template, best_score = max(
-            scored,
-            key=lambda x: x[1]
+        chosen = random.choice(
+            available
         )
 
-        if best_score <= MIN_SIGNAL_THRESHOLD:
-            chosen = random.choice(available)
-        else:
-            chosen = best_template
+    else:
 
-    # ------------------------
-    # UPDATE FATIGUE MEMORY
-    # ------------------------
+        metrics = (
+            get_template_success_rate(
+                merchant.id
+            )
+        )
+
+        best_score = -1
+        chosen = None
+
+        for template in available:
+
+            metric = metrics.get(
+                template,
+                {
+                    "rate": 0.05,
+                    "successes": 0,
+                    "total": 0,
+                    "revenue": 0,
+                },
+            )
+
+            score = _score(metric)
+
+            if score > best_score:
+                best_score = score
+                chosen = template
+
+        if chosen is None:
+            chosen = random.choice(
+                available
+            )
+
     used.add(chosen)
 
-    Recovery.objects.filter(id=recovery_id).update(
+    Recovery.objects.filter(
+        id=recovery_id
+    ).update(
         used_templates=list(used)
     )
 
     return chosen
 
 
-# ------------------------
+# ---------------------------------------------------
 # CHANNEL BANDIT
-# ------------------------
-def choose_channel_bandit(merchant, candidates):
-    """
-    ε-greedy channel optimization
-    """
+# ---------------------------------------------------
+
+def choose_channel_bandit(
+    merchant,
+    candidates,
+):
 
     if not candidates:
-        raise ValueError("No channel candidates provided")
+        raise ValueError(
+            "No channel candidates provided"
+        )
 
-    epsilon = _get_epsilon(merchant)
-
-    # ------------------------
-    # EXPLORE
-    # ------------------------
-    if random.random() < epsilon:
-        return random.choice(candidates)
-
-    # ------------------------
-    # EXPLOIT
-    # ------------------------
-    rates = get_channel_success_rate(merchant.id)
-
-    if not rates:
-        return random.choice(candidates)
-
-    scored = [
-        (c, rates.get(c, 0))
-        for c in candidates
-    ]
-
-    best_channel, best_score = max(
-        scored,
-        key=lambda x: x[1]
+    epsilon = _get_epsilon(
+        merchant
     )
 
-    # weak signal fallback
-    if best_score <= MIN_SIGNAL_THRESHOLD:
-        return random.choice(candidates)
+    if random.random() < epsilon:
+        return random.choice(
+            candidates
+        )
 
-    return best_channel
+    metrics = (
+        get_channel_success_rate(
+            merchant.id
+        )
+    )
+
+    best_score = -1
+    chosen = None
+
+    for channel in candidates:
+
+        metric = metrics.get(
+            channel,
+            {
+                "rate": 0.05,
+                "successes": 0,
+                "total": 0,
+                "revenue": 0,
+            },
+        )
+
+        score = _score(metric)
+
+        if score > best_score:
+            best_score = score
+            chosen = channel
+
+    if chosen is None:
+        return random.choice(
+            candidates
+        )
+
+    return chosen
 
 
-def reward_from_outcome(outcome: RecoveryOutcome):
-    """
-    Converts recovery outcome into reward signal
-    """
+# ---------------------------------------------------
+# REWARD
+# ---------------------------------------------------
 
-    return 1.0
+def reward_from_outcome(
+    outcome,
+):
+
+    amount = float(
+        outcome.amount or 0
+    )
+
+    return 1.0 + min(
+        amount / 1000,
+        5.0,
+    )

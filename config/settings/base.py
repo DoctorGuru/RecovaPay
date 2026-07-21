@@ -1,19 +1,28 @@
 from pathlib import Path
+from datetime import timedelta
+import environ
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
-BASE_DIR = Path(__file__).resolve().parent.parent
+BASE_DIR = Path(__file__).resolve().parent.parent.parent
+
+env = environ.Env()
+
+environ.Env.read_env(BASE_DIR / ".env")
 
 
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/5.2/howto/deployment/checklist/
 
 # SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = 'django-insecure-6=)@^n3f1dv7(-cwcawk(r$$@!j)4&11viw2t$f+qxr@rc=%)p'
+SECRET_KEY = env("SECRET_KEY")
 
 # SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = True
+DEBUG = env.bool("DEBUG", default=False)
 
-ALLOWED_HOSTS = []
+ALLOWED_HOSTS = env.list(
+    "ALLOWED_HOSTS",
+    default=[],
+)
 
 
 # Application definition
@@ -27,6 +36,10 @@ INSTALLED_APPS = [
     'django.contrib.staticfiles',
 
     'rest_framework',
+    "rest_framework_simplejwt.token_blacklist",
+    'drf_spectacular',
+    'drf_spectacular_sidecar',
+    'django_filters',
 
     'apps.accounts',
     'apps.payments',
@@ -37,8 +50,11 @@ INSTALLED_APPS = [
     'apps.recovery',
     'apps.shopify_integration',
     'apps.core',
-    'apps.api',
-    'apps.ingestion'
+    'apps.platform_api',
+    'apps.developer_api',
+    'apps.internal_api',
+    'apps.ingestion',
+    'apps.customers',
 
     
     
@@ -126,23 +142,122 @@ STATIC_URL = 'static/'
 
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
-CELERY_TASK_ALWAYS_EAGER = True
-CELERY_TASK_EAGER_PROPAGATES = True
-CELERY_ACCEPT_CONTENT = ["json"]
-CELERY_TASK_SERIALIZER = "json"
-CELERY_TIMEZONE = "UTC"
-
-
 
 #SHOPIFY
-SHOPIFY_API_KEY = "SHOPIFY_API_KEY"
-SHOPIFY_API_SECRET = "SHOPIFY_API_SECRET"
-SHOPIFY_SCOPES = "read_orders,read_checkouts,read_customers"
-SHOPIFY_API_VERSION = "2024-01"
-SHOPIFY_APP_URL = "SHOPIFY_APP_URL" 
+SHOPIFY_API_KEY = env("SHOPIFY_API_KEY")
+SHOPIFY_API_SECRET = env("SHOPIFY_API_SECRET")
 
-SHOPIFY_TEST_MODE = True 
+SHOPIFY_SCOPES = env("SHOPIFY_SCOPES")
+
+SHOPIFY_API_VERSION = env("SHOPIFY_API_VERSION")
+
+SHOPIFY_APP_URL = env("SHOPIFY_APP_URL")
+
+SHOPIFY_CALLBACK_URL = env("SHOPIFY_CALLBACK_URL")
+
+SHOPIFY_AFTER_BILLING_URL = env("SHOPIFY_AFTER_BILLING_URL")
+
+SHOPIFY_TEST_MODE = env.bool(
+    "SHOPIFY_TEST_MODE",
+    default=False,
+)
+
+#PADDLE
+PADDLE_API_KEY = env("PADDLE_API_KEY", default="")
+PADDLE_WEBHOOK_SECRET = env("PADDLE_WEBHOOK_SECRET", default="")
+PADDLE_ENVIRONMENT = env("PADDLE_ENVIRONMENT", default="sandbox")
 
 AUTH_USER_MODEL = 'accounts.User'
 
 MESSAGING_MODE = "mock" 
+
+
+REST_FRAMEWORK = {
+
+    "DEFAULT_SCHEMA_CLASS":
+        "drf_spectacular.openapi.AutoSchema",
+
+    "DEFAULT_AUTHENTICATION_CLASSES": (
+
+        "rest_framework_simplejwt.authentication.JWTAuthentication",
+
+    ),
+
+    "DEFAULT_PERMISSION_CLASSES": (
+
+        "rest_framework.permissions.IsAuthenticated",
+
+    ),
+
+    "DEFAULT_PAGINATION_CLASS":
+        "rest_framework.pagination.PageNumberPagination",
+
+    "PAGE_SIZE": 20,
+}
+
+
+JWT_ACCESS_MINUTES = env.int(
+    "JWT_ACCESS_MINUTES",
+    default=30,
+)
+
+JWT_REFRESH_DAYS = env.int(
+    "JWT_REFRESH_DAYS",
+    default=7,
+)
+
+SIMPLE_JWT = {
+
+    "ACCESS_TOKEN_LIFETIME": timedelta(
+        minutes=JWT_ACCESS_MINUTES,
+    ),
+
+    "REFRESH_TOKEN_LIFETIME": timedelta(
+        days=JWT_REFRESH_DAYS,
+    ),
+
+    "ROTATE_REFRESH_TOKENS": True,
+
+    "BLACKLIST_AFTER_ROTATION": True,
+
+    "UPDATE_LAST_LOGIN": True,
+
+    "AUTH_HEADER_TYPES": ("Bearer",),
+
+    "ALGORITHM": "HS256",
+    "SIGNING_KEY": SECRET_KEY,
+}
+
+
+
+SPECTACULAR_SETTINGS = {
+    "TITLE": "Recovery Platform API",
+    "DESCRIPTION": "Payment recovery and billing intelligence platform API",
+    "VERSION": "1.0.0",
+
+    "SERVE_INCLUDE_SCHEMA": False,
+
+    "COMPONENT_SPLIT_REQUEST": True,
+
+    "SWAGGER_UI_SETTINGS": {
+        "deepLinking": True,
+        "persistAuthorization": True,
+    },
+
+    "SECURITY": [
+        {
+            "BearerAuth": [],
+        }
+    ],
+
+    "COMPONENTS": {
+        "securitySchemes": {
+            "BearerAuth": {
+                "type": "http",
+                "scheme": "bearer",
+                "bearerFormat": "JWT",
+            }
+        }
+    },
+
+}

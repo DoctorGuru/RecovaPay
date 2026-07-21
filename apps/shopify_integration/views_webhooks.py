@@ -1,11 +1,23 @@
 import json
+import logging
 
+from django.conf import settings
+from django.core.exceptions import PermissionDenied
 from django.http import HttpResponse
 from django.views.decorators.csrf import csrf_exempt
-from django.core.exceptions import PermissionDenied
 
-from apps.shopify_integration.models import ShopifyStore
-from apps.shopify_integration.validators import verify_shopify_webhook_hmac
+from apps.shopify_integration.models import (
+    ShopifyStore,
+    ShopifyWebhookEvent,
+)
+
+from apps.shopify_integration.services.webhook_events import (
+    create_webhook_event,
+)
+
+from apps.shopify_integration.validators import (
+    verify_shopify_webhook_hmac,
+)
 
 from apps.shopify_integration.webhooks.payments import (
     handle_payment_failed,
@@ -18,116 +30,259 @@ from apps.shopify_integration.webhooks.orders import (
     handle_order_refunded,
 )
 
+logger = logging.getLogger(__name__)
 
-def _get_store_from_request(request):
+
+# =====================================================
+# HELPERS
+# =====================================================
+
+def get_store(request):
     """
-    Extract and validate Shopify store from request headers
+    Resolve Shopify store from webhook headers.
     """
-    shop_domain = request.headers.get("X-Shopify-Shop-Domain")
+
+    shop_domain = request.headers.get(
+        "X-Shopify-Shop-Domain"
+    )
 
     if not shop_domain:
         return None
 
     try:
-        return ShopifyStore.objects.get(shop_domain=shop_domain)
+        return ShopifyStore.objects.get(
+            shop_domain=shop_domain,
+            is_active=True,
+        )
+
     except ShopifyStore.DoesNotExist:
+        logger.warning(
+            "shopify.webhook.store_not_found",
+            extra={
+                "shop_domain": shop_domain,
+            },
+        )
         return None
 
 
-def _verify_request(request, store):
+def verify_request(request):
     """
-    Verifies Shopify webhook using HMAC
+    Verify Shopify webhook signature.
     """
-    hmac_header = request.headers.get("X-Shopify-Hmac-Sha256")
+
+    hmac_header = request.headers.get(
+        "X-Shopify-Hmac-Sha256"
+    )
 
     try:
         verify_shopify_webhook_hmac(
             raw_body=request.body,
             hmac_header=hmac_header,
-            secret=store.webhook_secret,
+            secret=settings.SHOPIFY_API_SECRET,
         )
+
     except PermissionDenied:
+        logger.warning(
+            "shopify.webhook.invalid_hmac"
+        )
         return False
 
     return True
 
 
-@csrf_exempt
-def shopify_payment_failed_webhook(request):
-    if request.method != "POST":
-        return HttpResponse(status=405)
-
-    store = _get_store_from_request(request)
-    if not store:
-        return HttpResponse(status=404)
-
-    if not _verify_request(request, store):
-        return HttpResponse(status=401)
+def parse_payload(request):
+    """
+    Parse webhook JSON payload.
+    """
 
     try:
-        data = json.loads(request.body)
+        return json.loads(request.body)
+
     except json.JSONDecodeError:
-        return HttpResponse(status=400)
+        logger.warning(
+            "shopify.webhook.invalid_json"
+        )
+        return None
 
-    handle_payment_failed(store=store, data=data)
 
-    return HttpResponse(status=200)
+def validate_webhook_request(request):
+    """
+    Shared validation pipeline.
 
+    Returns:
+        (store, payload, error_response)
+    """
+
+    if request.method != "POST":
+        return None, None, HttpResponse(status=405)
+
+    store = get_store(request)
+
+    if not store:
+        return None, None, HttpResponse(status=404)
+
+    if not verify_request(request):
+        return None, None, HttpResponse(status=401)
+
+    payload = parse_payload(request)
+
+    if payload is None:
+        return None, None, HttpResponse(status=400)
+
+    return store, payload, None
+
+
+# =====================================================
+# UNIFIED SHOPIFY WEBHOOK
+# =====================================================
 
 @csrf_exempt
-def shopify_payment_success_webhook(request):
-    if request.method != "POST":
-        return HttpResponse(status=405)
+def shopify_webhook(request):
 
-    store = _get_store_from_request(request)
-    if not store:
-        return HttpResponse(status=404)
+    store, payload, error = validate_webhook_request(
+        request
+    )
 
-    if not _verify_request(request, store):
-        return HttpResponse(status=401)
+    if error:
+        return error
+
+    topic = request.headers.get(
+        "X-Shopify-Topic"
+    )
+
+    webhook_id = request.headers.get(
+        "X-Shopify-Webhook-Id"
+    )
+
+    event = None
+
+    if webhook_id:
+
+        event, created = create_webhook_event(
+            webhook_id=webhook_id,
+            topic=topic,
+            shop_domain=store.shop_domain,
+            payload=payload,
+        )
+
+        # Idempotency protection
+        if (
+            not created
+            and event.status
+            == ShopifyWebhookEvent.Status.PROCESSED
+        ):
+            logger.info(
+                "shopify.webhook.duplicate",
+                extra={
+                    "webhook_id": webhook_id,
+                    "topic": topic,
+                },
+            )
+
+            return HttpResponse(status=200)
 
     try:
-        data = json.loads(request.body)
-    except json.JSONDecodeError:
-        return HttpResponse(status=400)
 
-    handle_payment_success(store=store, data=data)
+        # -----------------------------------
+        # PAYMENT EVENTS
+        # -----------------------------------
 
-    return HttpResponse(status=200)
+        if topic == "payments/fail":
 
+            handle_payment_failed(
+                store=store,
+                data=payload,
+            )
 
-@csrf_exempt
-def shopify_orders_webhook(request):
-    if request.method != "POST":
-        return HttpResponse(status=405)
+        elif topic == "payments/success":
 
-    store = _get_store_from_request(request)
-    if not store:
-        return HttpResponse(status=404)
+            handle_payment_success(
+                store=store,
+                data=payload,
+            )
 
-    if not _verify_request(request, store):
-        return HttpResponse(status=401)
+        # -----------------------------------
+        # ORDER EVENTS
+        # -----------------------------------
 
-    topic = request.headers.get("X-Shopify-Topic")
+        elif topic == "orders/paid":
 
-    try:
-        data = json.loads(request.body)
-    except json.JSONDecodeError:
-        return HttpResponse(status=400)
+            handle_order_paid(
+                store=store,
+                data=payload,
+            )
 
-    # Route by topic
-    if topic == "orders/paid":
-        handle_order_paid(store=store, data=data)
+        elif topic == "orders/cancelled":
 
-    elif topic == "orders/cancelled":
-        handle_order_cancelled(store=store, data=data)
+            handle_order_cancelled(
+                store=store,
+                data=payload,
+            )
 
-    elif topic == "orders/fulfilled":
-        # Not needed for recovery, safe to ignore
-        pass
+        elif topic == "refunds/create":
 
-    elif topic == "orders/refunded":
-        handle_order_refunded(store=store, data=data)
+            handle_order_refunded(
+                store=store,
+                data=payload,
+            )
 
-    # Always return 200 to Shopify once processed
+        # -----------------------------------
+        # CHECKOUT EVENTS
+        # -----------------------------------
+
+        elif topic == "checkouts/update":
+
+            logger.info(
+                "shopify.checkout.updated",
+                extra={
+                    "shop_domain": store.shop_domain,
+                },
+            )
+
+        # -----------------------------------
+        # APP EVENTS
+        # -----------------------------------
+
+        elif topic == "app/uninstalled":
+
+            logger.info(
+                "shopify.app.uninstalled",
+                extra={
+                    "shop_domain": store.shop_domain,
+                },
+            )
+
+            store.mark_uninstalled()
+
+        # -----------------------------------
+        # UNKNOWN EVENTS
+        # -----------------------------------
+
+        else:
+
+            logger.info(
+                "shopify.webhook.unhandled_topic",
+                extra={
+                    "topic": topic,
+                },
+            )
+
+        if event:
+            event.mark_processed()
+
+    except Exception as exc:
+
+        if event:
+            event.mark_failed(str(exc))
+
+        logger.exception(
+            "shopify.webhook.processing_failed",
+            extra={
+                "topic": topic,
+                "store_id": str(store.id),
+            },
+        )
+
+        return HttpResponse(status=500)
+
     return HttpResponse(status=200)

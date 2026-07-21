@@ -9,8 +9,8 @@ class RecoveryMetric(models.Model):
     """
 
     # Core identifiers
-    merchant_id = models.IntegerField(db_index=True)
-    recovery_id = models.IntegerField(db_index=True)
+    merchant_id = models.UUIDField(db_index=True)
+    recovery_id = models.UUIDField(db_index=True)
 
     # Event classification
     event_type = models.CharField(
@@ -64,13 +64,13 @@ class RecoveryOutcome(models.Model):
     """
 
     merchant_id = models.UUIDField(db_index=True)
-
+    
     recovery = models.OneToOneField(
         "recovery.Recovery",
         on_delete=models.CASCADE,
         related_name="outcome",
     )
-
+    recovery_latency_minutes = models.IntegerField(null=True,blank=True,)
     message_id = models.UUIDField(null=True)
 
     channel = models.CharField(max_length=50)
@@ -85,3 +85,34 @@ class RecoveryOutcome(models.Model):
             models.Index(fields=["merchant_id", "channel"]),
             models.Index(fields=["merchant_id", "template"]),
         ]
+
+
+class SendTimePerformance(models.Model):
+
+    merchant_id = models.UUIDField(
+        db_index=True
+    )
+
+    hour = models.IntegerField()
+
+    weekday = models.IntegerField()
+
+    sends = models.IntegerField(
+        default=0
+    )
+
+    recoveries = models.IntegerField(
+        default=0
+    )
+
+    updated_at = models.DateTimeField(
+        auto_now=True
+    )
+
+    class Meta:
+
+        unique_together = (
+            "merchant_id",
+            "hour",
+            "weekday",
+        )

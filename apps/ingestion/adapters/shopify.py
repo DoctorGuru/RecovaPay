@@ -37,19 +37,13 @@ def _normalize_reason(raw: str) -> str:
 
 
 def _extract_order_reference(data: Dict) -> str:
-    """
-    Shopify may send:
-    - order_id
-    - checkout_id
-    - id
-    """
 
-    return (
-        str(data.get("order_id"))
-        or str(data.get("checkout_id"))
-        or str(data.get("id"))
+    return str(
+        data.get("order_id")
+        or data.get("checkout_id")
+        or data.get("id")
+        or ""
     )
-
 
 def _extract_contact(data: Dict):
     customer = data.get("customer") or {}

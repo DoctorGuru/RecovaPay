@@ -8,8 +8,21 @@ Project Structure
 |   |-- .gitignore
 |   |-- CACHEDIR.TAG
 |   \\-- README.md
+|-- .shopify
+|   |-- deploy-bundle
+|   |   \\-- manifest.json
+|   |-- .gitignore
+|   \\-- project.json
 |-- apps
 |   |-- accounts
+|   |   |-- api
+|   |   |   |-- __init__.py
+|   |   |   |-- auth_serializers.py
+|   |   |   |-- auth_views.py
+|   |   |   |-- permissions.py
+|   |   |   |-- serializers.py
+|   |   |   |-- urls.py
+|   |   |   \\-- views.py
 |   |   |-- __init__.py
 |   |   |-- admin.py
 |   |   |-- apps.py
@@ -20,12 +33,17 @@ Project Structure
 |   |   |-- api
 |   |   |   |-- __init__.py
 |   |   |   |-- auth.py
+|   |   |   |-- permissions.py
+|   |   |   |-- serializers.py
 |   |   |   |-- urls.py
 |   |   |   \\-- views.py
 |   |   |-- __init__.py
 |   |   |-- admin.py
 |   |   |-- apps.py
+|   |   |-- attribution.py
+|   |   |-- day_performance.py
 |   |   |-- handlers.py
+|   |   |-- hourly_performance.py
 |   |   |-- ingestion.py
 |   |   |-- models.py
 |   |   |-- selectors.py
@@ -34,19 +52,26 @@ Project Structure
 |   |   |-- services_outcomes.py
 |   |   |-- tasks.py
 |   |   \\-- tests.py
-|   |-- api
-|   |   |-- __init__.py
-|   |   |-- admin.py
-|   |   |-- apps.py
-|   |   |-- models.py
-|   |   |-- tests.py
-|   |   \\-- views.py
 |   |-- billing
+|   |   |-- api
+|   |   |   |-- __init__.py
+|   |   |   |-- command_views.py
+|   |   |   |-- permissions.py
+|   |   |   |-- query_views.py
+|   |   |   |-- serializers.py
+|   |   |   \\-- urls.py
 |   |   |-- dunning
 |   |   |   |-- selectors.py
 |   |   |   |-- services.py
 |   |   |   \\-- tasks.py
 |   |   |-- invoices
+|   |   |   |-- __init__.py
+|   |   |   |-- selectors.py
+|   |   |   \\-- services.py
+|   |   |-- payments
+|   |   |   |-- selectors.py
+|   |   |   \\-- services.py
+|   |   |-- plans
 |   |   |   |-- __init__.py
 |   |   |   |-- selectors.py
 |   |   |   \\-- services.py
@@ -58,10 +83,18 @@ Project Structure
 |   |   |-- providers
 |   |   |   |-- __init__.py
 |   |   |   |-- base.py
-|   |   |   \\-- paystack.py
+|   |   |   |-- exceptions.py
+|   |   |   |-- paddle.py
+|   |   |   |-- shopify.py
+|   |   |   \\-- types.py
 |   |   |-- subscriptions
 |   |   |   |-- selectors.py
 |   |   |   \\-- services.py
+|   |   |-- tests
+|   |   |   |-- test_models.py
+|   |   |   |-- test_retries.py
+|   |   |   |-- test_services.py
+|   |   |   \\-- test_webhooks.py
 |   |   |-- usage
 |   |   |   |-- selectors.py
 |   |   |   \\-- services.py
@@ -69,12 +102,9 @@ Project Structure
 |   |   |-- admin.py
 |   |   |-- apps.py
 |   |   |-- models.py
-|   |   |-- selectors.py
 |   |   |-- services.py
 |   |   |-- tasks.py
-|   |   |-- tests.py
 |   |   |-- urls.py
-|   |   |-- views.py
 |   |   \\-- webhooks.py
 |   |-- core
 |   |   \\-- management
@@ -82,6 +112,22 @@ Project Structure
 |   |       |   |-- __init__.py
 |   |       |   \\-- test_full_flow.py
 |   |       \\-- __init__.py
+|   |-- customers
+|   |   |-- __init__.py
+|   |   |-- admin.py
+|   |   |-- apps.py
+|   |   |-- models.py
+|   |   |-- tests.py
+|   |   \\-- views.py
+|   |-- developer_api
+|   |   |-- auth
+|   |   |-- customers
+|   |   |-- payments
+|   |   |-- recovery
+|   |   |-- webhooks
+|   |   |-- __init__.py
+|   |   |-- apps.py
+|   |   \\-- urls.py
 |   |-- ingestion
 |   |   |-- adapters
 |   |   |   |-- __init__.py
@@ -91,6 +137,17 @@ Project Structure
 |   |   |   |-- shopify.py
 |   |   |   |-- stripe.py
 |   |   |   \\-- woocommerce.py
+|   |   |-- api
+|   |   |   |-- __init__.py
+|   |   |   |-- serializers.py
+|   |   |   |-- urls.py
+|   |   |   \\-- views.py
+|   |   |-- tests
+|   |   |   |-- test_failed_payment.py
+|   |   |   |-- test_normalization.py
+|   |   |   |-- test_payment_success.py
+|   |   |   |-- test_paystack_adapter.py
+|   |   |   \\-- test_shopify_webhooks.py
 |   |   |-- __init__.py
 |   |   |-- admin.py
 |   |   |-- apps.py
@@ -100,7 +157,17 @@ Project Structure
 |   |   |-- types.py
 |   |   |-- urls.py
 |   |   \\-- views.py
+|   |-- internal_api
+|   |   |-- __init__.py
+|   |   |-- apps.py
+|   |   \\-- urls.py
 |   |-- merchants
+|   |   |-- api
+|   |   |   |-- __init__.py
+|   |   |   |-- permissions.py
+|   |   |   |-- serializers.py
+|   |   |   |-- urls.py
+|   |   |   \\-- views.py
 |   |   |-- __init__.py
 |   |   |-- admin.py
 |   |   |-- apps.py
@@ -110,6 +177,12 @@ Project Structure
 |   |   |-- tests.py
 |   |   \\-- views.py
 |   |-- messaging
+|   |   |-- api
+|   |   |   |-- __init__.py
+|   |   |   |-- permissions.py
+|   |   |   |-- serializers.py
+|   |   |   |-- urls.py
+|   |   |   \\-- views.py
 |   |   |-- providers
 |   |   |   |-- __init__.py
 |   |   |   |-- base.py
@@ -124,7 +197,18 @@ Project Structure
 |   |   |       \\-- types
 |   |   |           |-- abandoned_checkout
 |   |   |           |-- failed_payment
+|   |   |           |   |-- email
+|   |   |           |   |   |-- generic_v1.txt
+|   |   |           |   |   \\-- generic_v2.txt
+|   |   |           |   \\-- whatsapp
+|   |   |           |       |-- generic_v1.txt
+|   |   |           |       \\-- generic_v2.txt
 |   |   |           \\-- subscription_retry
+|   |   |-- tests
+|   |   |   |-- test_dispatcher.py
+|   |   |   |-- test_email.py
+|   |   |   |-- test_templates.py
+|   |   |   \\-- test_whatsapp.py
 |   |   |-- __init__.py
 |   |   |-- admin.py
 |   |   |-- apps.py
@@ -134,6 +218,14 @@ Project Structure
 |   |   |-- tasks.py
 |   |   \\-- tests.py
 |   |-- payments
+|   |   |-- api
+|   |   |   |-- __init__.py
+|   |   |   |-- permissions.py
+|   |   |   |-- serializers.py
+|   |   |   |-- urls.py
+|   |   |   \\-- views.py
+|   |   |-- tests
+|   |   |   \\-- test_idempotency.py
 |   |   |-- __init__.py
 |   |   |-- admin.py
 |   |   |-- apps.py
@@ -141,7 +233,27 @@ Project Structure
 |   |   |-- services.py
 |   |   |-- tests.py
 |   |   \\-- views.py
+|   |-- platform_api
+|   |   |-- __init__.py
+|   |   |-- apps.py
+|   |   |-- urls.py
+|   |   \\-- views.py
 |   |-- recovery
+|   |   |-- api
+|   |   |   |-- __init__.py
+|   |   |   |-- permissions.py
+|   |   |   |-- serializers.py
+|   |   |   |-- urls.py
+|   |   |   \\-- views.py
+|   |   |-- intelligence
+|   |   |   |-- __init__.py
+|   |   |   |-- channel_selector.py
+|   |   |   |-- decision_service.py
+|   |   |   |-- failure_classifier.py
+|   |   |   |-- reward_engine.py
+|   |   |   |-- send_time_optimizer.py
+|   |   |   |-- template_selector.py
+|   |   |   \\-- timing_selector.py
 |   |   |-- links
 |   |   |   |-- __init__.py
 |   |   |   |-- models.py
@@ -149,18 +261,39 @@ Project Structure
 |   |   |   |-- signer.py
 |   |   |   |-- urls.py
 |   |   |   \\-- views.py
+|   |   |-- policy
+|   |   |   |-- rules
+|   |   |   |   |-- __init__.py
+|   |   |   |   |-- attempt_rules.py
+|   |   |   |   |-- base.py
+|   |   |   |   |-- click_rules.py
+|   |   |   |   |-- failure_rules.py
+|   |   |   |   \\-- value_rules.py
+|   |   |   |-- __init__.py
+|   |   |   |-- defaults.py
+|   |   |   |-- engine.py
+|   |   |   \\-- registry.py
 |   |   |-- strategies
 |   |   |   |-- __init__.py
 |   |   |   \\-- failed_payment.py
 |   |   |-- tests
-|   |   |   \\-- test_rule.py
+|   |   |   |-- conftest.py
+|   |   |   |-- test_bandit.py
+|   |   |   |-- test_links.py
+|   |   |   |-- test_recovery_attempts.py
+|   |   |   |-- test_recovery_flow.py
+|   |   |   \\-- test_retry_strategy.py
 |   |   |-- __init__.py
 |   |   |-- admin.py
 |   |   |-- apps.py
 |   |   |-- bandit.py
+|   |   |-- context_builder.py
+|   |   |-- contexts.py
+|   |   |-- decisions.py
 |   |   |-- handlers.py
 |   |   |-- intelligence.py
 |   |   |-- models.py
+|   |   |-- plans.py
 |   |   |-- selectors.py
 |   |   |-- services.py
 |   |   |-- tasks.py
@@ -168,23 +301,31 @@ Project Structure
 |   |-- shopify_integration
 |   |   |-- services
 |   |   |   |-- billing.py
+|   |   |   |-- customers.py
 |   |   |   |-- oauth.py
+|   |   |   |-- onboarding.py
+|   |   |   |-- shop.py
 |   |   |   |-- uninstall.py
+|   |   |   |-- webhook_events.py
 |   |   |   \\-- webhooks.py
 |   |   |-- webhooks
 |   |   |   |-- __init__.py
 |   |   |   |-- orders.py
 |   |   |   |-- payments.py
+|   |   |   |-- uninstall.py
 |   |   |   \\-- utils.py
 |   |   |-- __init__.py
 |   |   |-- admin.py
 |   |   |-- apps.py
 |   |   |-- clients.py
+|   |   |-- exceptions.py
 |   |   |-- models.py
+|   |   |-- selectors.py
 |   |   |-- tests.py
 |   |   |-- urls.py
 |   |   |-- validators.py
 |   |   |-- views.py
+|   |   |-- views_billing.py
 |   |   |-- views_oauth.py
 |   |   \\-- views_webhooks.py
 |   \\-- __init__.py
@@ -197,7 +338,6 @@ Project Structure
 |   |-- __init__.py
 |   |-- asgi.py
 |   |-- celery.py
-|   |-- db.sqlite3
 |   |-- urls.py
 |   \\-- wsgi.py
 |-- shared
@@ -216,9 +356,19 @@ Project Structure
 |-- static
 |-- templates
 |-- tests
+|   \\-- factories
+|       |-- __init__.py
+|       |-- billing_factory.py
+|       \\-- merchant_factory.py
+|-- .env
 |-- .gitignore
+|-- celerybeat-schedule.bak
+|-- celerybeat-schedule.dat
+|-- celerybeat-schedule.dir
+|-- db.sqlite3
 |-- generate_structure.ps1
 |-- manage.py
 |-- project_structure.txt
 |-- pyproject.toml
-\\-- pytest.ini
+|-- pytest.ini
+\\-- shopify.app.toml

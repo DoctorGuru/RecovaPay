@@ -8,4 +8,7 @@ def publish_event(event_type: str, payload: dict):
         payload=payload,
     )
 
-    process_event.delay(event.model_dump())
+    process_event.delay({
+    "event_type": event.event_type,
+    "payload": event.payload,
+})

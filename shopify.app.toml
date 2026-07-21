@@ -1,0 +1,22 @@
+# Learn more about configuring your app at https://shopify.dev/docs/apps/tools/cli/configuration
+
+client_id = "c6b789e22d3d4311c19786a0503b8d58"
+
+name = "revenueRecovery App"
+
+embedded = false
+
+application_url = "https://rarity-barterer-impaired.ngrok-free.dev"
+
+[access_scopes]
+scopes = "read_orders,read_customers"
+optional_scopes = []
+use_legacy_install_flow = false
+
+[auth]
+redirect_urls = [
+  "https://rarity-barterer-impaired.ngrok-free.dev/internal/shopify/callback/"
+]
+
+[webhooks]
+api_version = "2026-04"

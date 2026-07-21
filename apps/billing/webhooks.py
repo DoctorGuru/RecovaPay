@@ -1,23 +1,22 @@
-import json
-
 from django.http import HttpResponse
-from django.views.decorators.csrf import csrf_exempt
+from rest_framework.views import APIView
 
-from apps.billing.services import handle_payment_webhook
+from apps.billing.providers import get_provider
 
 
-@csrf_exempt
-def paystack_webhook(request):
+class BillingWebhookView(APIView):
+    """
+    Entry point for billing provider webhooks.
+    """
 
-    if request.method != "POST":
-        return HttpResponse(status=405)
+    authentication_classes = ()
+    permission_classes = ()
 
-    payload = json.loads(request.body)
+    provider_name = None
 
-    handle_payment_webhook(
-        provider_name="paystack",
-        request=request,
-        payload=payload,
-    )
+    def post(self, request):
+        provider = get_provider(self.provider_name)
 
-    return HttpResponse(status=200)
+        provider.handle_webhook(request)
+
+        return HttpResponse(status=200)
